@@ -5,6 +5,7 @@ export const metadata: Metadata = {
   title: "Большая закупка — книга домашних заготовок",
   description: "Около 20 заготовок и 2–3 недели свободы от кухни. Рецепты, меню и список продуктов в одной электронной книге.",
   referrer: "strict-origin",
+  robots: { index: false, follow: false },
 };
 
 export default function RootLayout({

@@ -2,6 +2,7 @@ import { runtime } from "../../server/config.mjs";
 import { mailOptions } from "../../server/mail.mjs";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Восстановить доступ — Большая закупка" };
 
 export default function RecoverPage() {
   const { config, store } = runtime();

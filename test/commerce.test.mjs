@@ -13,6 +13,7 @@ import { handleTelegramBatch, handleTelegramUpdate } from "../server/bot.mjs";
 import { createStarsInvoice } from "../server/stars.mjs";
 import { deliveryWorker } from "../server/delivery.mjs";
 import { mailFormValues, mailOptions, parseMailForm } from "../server/mail.mjs";
+import { conversionFile, exportDates, readAttribution } from "../server/marketing.mjs";
 
 const original = Buffer.from("%PDF-1.7\nBooks v1\n%%EOF");
 const replacement = Buffer.from("%PDF-1.7\nBooks v2\n%%EOF");
@@ -39,6 +40,33 @@ function yoomoneyProof(fields) {
   const content = Object.keys(values).sort().map((key) => key + "=" + encodeURIComponent(values[key])).join("&");
   return content + "&sign=" + createHmac("sha256", "demo").update(content).digest("hex");
 }
+
+test("advertising CSV reports only settled, attributed web purchases", async (t) => {
+  const { store } = await fixture(t);
+  const counter = "123";
+  const attribution = readAttribution(JSON.stringify({
+    counter, clientId: "123456789", yclid: "bad,input", utm_source: "yandex", utm_campaign: "Домашние заготовки",
+    utm_term: "+danger@injection", email: sampleEmail,
+  }), counter);
+  assert.deepEqual(attribution, { counter, clientId: "123456789", yclid: "",
+    campaigns: { utm_source: "yandex", utm_campaign: "Домашние заготовки" } });
+  assert.equal(readAttribution(JSON.stringify({ counter: "321", clientId: "123" }), counter), undefined);
+  const first = store.createOrder({ provider: "yoomoney", email: sampleEmail, attribution }).order;
+  const returned = store.createOrder({ provider: "yoomoney", attribution }).order;
+  const mock = store.createOrder({ provider: "yookassa", test: true, attribution }).order;
+  store.createOrder({ provider: "yoomoney", attribution });
+  for (const order of [first, returned, mock]) {
+    const proof = { orderId: order.id, provider: order.provider, externalId: order.id, amount: 100_000, currency: "RUB" };
+    assert.equal(store.receivePayment(proof), "paid");
+    assert.equal(store.receivePayment(proof), "duplicate");
+  }
+  assert(store.refund("yoomoney", returned.id));
+  const now = Date.now() + 1000;
+  const csv = conversionFile(store, counter, exportDates(store.order(first.id).paid_at).last, now);
+  assert.match(csv, /\r\n123456789,,book_purchase,\d+,1000\.00,RUB\r\n$/);
+  assert.equal(csv.trim().split("\n").length, 2);
+  assert(!csv.includes(sampleEmail) && !csv.includes(first.id));
+});
 
 test("ЮMoney confirms an exact order, replays grant no new deliveries, and original PDF survives replacement", async (t) => {
   const { store, file } = await fixture(t);

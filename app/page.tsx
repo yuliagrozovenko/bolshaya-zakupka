@@ -1,9 +1,33 @@
+import type { Metadata } from "next";
+import Script from "next/script";
 import { runtime } from "../server/config.mjs";
 import { mailOptions } from "../server/mail.mjs";
 import { webMethods } from "../server/payments.mjs";
 import { menu } from "./menu";
 
 export const dynamic = "force-dynamic";
+
+const bookName = "Большая закупка";
+const title = "Большая закупка — книга рецептов домашних заготовок";
+const description = "Книга домашних заготовок впрок в PDF. Около 20 блюд, меню и список покупок на 2–3 недели. Скачайте книгу сразу после оплаты.";
+
+export function generateMetadata(): Metadata {
+  const { config, store } = runtime();
+  const marketing = store.settings().marketing;
+  const canonical = new URL("/", config.origin).href;
+  const image = new URL("/media/share-book.jpg", canonical).href;
+  const publicSite = canonical.startsWith("https://");
+  return {
+    title, description, alternates: { canonical },
+    robots: { index: publicSite, follow: publicSite, googleBot: { index: publicSite, follow: publicSite, "max-image-preview": "large" } },
+    verification: { yandex: marketing?.yandex || undefined, google: marketing?.google || undefined },
+    openGraph: {
+      type: "website", locale: "ru_RU", url: canonical, siteName: bookName, title, description,
+      images: [{ url: image, width: 1200, height: 630, alt: "Большая закупка. Кулинарная книга домашних заготовок" }],
+    },
+    twitter: { card: "summary_large_image", title, description, images: [image] },
+  };
+}
 
 export default async function Home() {
   const { config, store } = runtime();
@@ -13,9 +37,31 @@ export default async function Home() {
   const mailReady = Boolean(mailOptions(config, settings));
   const receiptEmail = config.receiptMode === "yookassa" && methods.some((method) => method.name === "card");
   const price = new Intl.NumberFormat("ru-RU").format(settings.rubles) + "\u00a0₽";
+  const tracking = settings.marketing?.counter;
+  const privacy = settings.marketing?.policyUrl;
+  const bot = config.telegramUsername;
+  const supportLink = bot && /^[a-z\d_]{5,32}$/i.test(bot) ? `https://t.me/${bot}` : undefined;
+  const url = new URL("/", config.origin).href;
+  const product = {
+    "@context": "https://schema.org",
+    "@type": ["Product", "Book"],
+    "@id": url + "#pdf-book",
+    name: bookName, url, description,
+    image: new URL("/media/cover.webp", url).href,
+    bookFormat: "https://schema.org/EBook",
+    inLanguage: "ru",
+    numberOfPages: 16,
+    offers: {
+      "@type": "Offer", url: url + "#buy", price: settings.rubles, priceCurrency: "RUB",
+      availability: "https://schema.org/InStock",
+    },
+  };
 
   return (
     <>
+      {methods.length > 0 && <script type="application/ld+json" dangerouslySetInnerHTML={{
+        __html: JSON.stringify(product).replace(/</g, "\\u003c"),
+      }} />}
       <a className="skip" href="#main">К содержанию</a>
       <header className="top">
         <div className="shell top-inner">
@@ -135,6 +181,7 @@ export default async function Home() {
                 : " Доставка по email пока недоступна."}</p>
               <strong className="price">{price}</strong>
               {methods.length > 0 && <form className="purchase-form" action="/api/checkout" method="post">
+                {tracking && <input type="hidden" name="advertising" />}
                 {(mailReady || receiptEmail) && (
                   <label className="receipt-email">
                     <span>{mailReady ? "Email для доставки книги (по желанию)" : "Email для чека"}</span>
@@ -156,13 +203,45 @@ export default async function Home() {
             </div>
           </div>
         </section>
+        <section id="faq" className="shell section faq">
+          <h2>Вопросы о книге и покупке</h2>
+          <div className="faq-items">
+            <details><summary>Что входит в PDF-книгу?</summary>
+              <p>Меню домашних заготовок из творога, курицы, говядины и фарша, список продуктов, рецепты и план работы на два дня.</p>
+            </details>
+            <details><summary>Как скачать книгу после оплаты?</summary>
+              <p>После подтверждения оплаты появится кнопка «Скачать книгу». Если закроете страницу, вернитесь к своему заказу с того же устройства.</p>
+            </details>
+            <details><summary>Можно ли открыть PDF на телефоне?</summary>
+              <p>Да. Скачайте PDF и откройте его в приложении для чтения документов. Книгу можно сохранить на устройстве.</p>
+            </details>
+          </div>
+        </section>
       </main>
       <footer className="footer">
         <div className="shell">
           <a className="brand" href="#">Большая закупка</a>
           <span>Кулинарная книга в PDF</span>
+          <div className="footer-links">
+            {supportLink && <a className="text-link" href={supportLink}>Поддержка в Telegram</a>}
+            {settings.termsUrl && <a className="text-link" href={settings.termsUrl}>Условия покупки</a>}
+            {privacy && <a className="text-link" href={privacy}>Политика конфиденциальности</a>}
+            {tracking && <button className="text-link analytics-settings" type="button" data-analytics-settings hidden>Настройки аналитики</button>}
+          </div>
         </div>
       </footer>
+      {tracking && (
+        <>
+          <aside className="analytics-prompt" aria-label="Аналитика сайта" data-metrika={tracking} hidden>
+            <p>Разрешить Яндекс Метрике измерять посещения сайта и покупки?</p>
+            <div className="analytics-actions">
+              <button className="button button-primary" type="button" data-analytics-consent="allow">Разрешить</button>
+              <button className="button button-outline" type="button" data-analytics-consent="deny">Отклонить</button>
+            </div>
+          </aside>
+          <Script src="/shop-metrika.js" strategy="afterInteractive" />
+        </>
+      )}
     </>
   );
 }

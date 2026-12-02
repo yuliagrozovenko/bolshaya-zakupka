@@ -3,6 +3,7 @@ import { beginKassa, webMethods } from "../../../server/payments.mjs";
 import { notice, redirect } from "../../../server/http.mjs";
 import { privateHeaders, sameOrigin, secure } from "../../../server/security.mjs";
 import { validEmail } from "../../../server/store.mjs";
+import { readAttribution } from "../../../server/marketing.mjs";
 
 export function GET() {
   return redirect("/order");
@@ -10,7 +11,8 @@ export function GET() {
 
 export async function POST(request: Request) {
   const { config, store } = runtime();
-  const methods = webMethods(config, store.settings());
+  const settings = store.settings();
+  const methods = webMethods(config, settings);
   if (!methods.length) return new Response("Оплата пока недоступна", { status: 503, headers: privateHeaders });
   if (!sameOrigin(request, config)) return new Response(null, { status: 403, headers: privateHeaders });
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0] ?? "unknown";
@@ -25,6 +27,7 @@ export async function POST(request: Request) {
       return notice("Проверьте email", "Укажите действующий адрес для доставки или чека.", "/#buy");
     }
     const { order, token } = store.createOrder({ provider, email: email || null,
+      attribution: readAttribution(form.get("advertising"), settings.marketing?.counter),
       test: provider === "yookassa" && config.yooKassaMode === "test" });
     const cookie = { "Set-Cookie": `zakupka_order=${token}; Path=/; Max-Age=2592000; SameSite=Lax; HttpOnly${secure(config)}` };
     if (provider === "yookassa") return redirect(await beginKassa(store, config, order, token), cookie);

@@ -6,6 +6,7 @@ export const esc = (input) => String(input ?? "").replace(/[&<>"']/g, (char) =>
 export function html(markup, status = 200, headers = {}) {
   return new Response(`<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Большая закупка</title>
+<meta name="robots" content="noindex,nofollow">
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" type="image/x-icon">
 <link rel="stylesheet" href="/fonts/fonts.css"><link rel="stylesheet" href="/site-tokens.css">
 <link rel="stylesheet" href="/commerce.css"></head><body>${markup}</body></html>`, {

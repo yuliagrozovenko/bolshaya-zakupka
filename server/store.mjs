@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_telegram ON orders(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_email ON orders(email, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS orders_payment ON orders(provider, remote_id) WHERE remote_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS order_attribution (
+  order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  counter TEXT NOT NULL, client_id TEXT NOT NULL, yclid TEXT NOT NULL, campaigns TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_attribution_age ON order_attribution(created_at);
 CREATE TABLE IF NOT EXISTS access (
   digest TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL,
   expires_at INTEGER NOT NULL
@@ -123,6 +128,13 @@ export function createStore(directory) {
     });
   }
 
+  function saveMarketing(value) {
+    transaction(() => {
+      writeSetting("marketing", value);
+      audit("marketing_settings_updated", "SEO, Метрика");
+    });
+  }
+
   function updateSettings(input) {
     const saved = {};
     for (const [key, value] of Object.entries(input)) {
@@ -184,10 +196,17 @@ export function createStore(directory) {
     return /** @type {Purchase} */ (order(id));
   }
 
-  /** @param {Parameters<typeof insertOrder>[0]} details */
+  /** @param {Parameters<typeof insertOrder>[0] & {attribution?: {counter: string, clientId: string, yclid: string, campaigns: Record<string, string>}}} details */
   function createOrder(details) {
     return transaction(() => {
       const purchase = insertOrder(details);
+      if (details.attribution && !purchase.test) {
+        const { counter, clientId, yclid, campaigns } = details.attribution;
+        const now = Date.now();
+        run("DELETE FROM order_attribution WHERE created_at < ?", now - 30 * day);
+        run(`INSERT INTO order_attribution (order_id, counter, client_id, yclid, campaigns, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)`, purchase.id, counter, clientId, yclid, JSON.stringify(campaigns), now);
+      }
       return { order: purchase, token: grant(purchase.id) };
     });
   }
@@ -396,7 +415,7 @@ export function createStore(directory) {
   }
 
   return {
-    db, directory, settings, updateSettings, saveMail, addFile, audit, grant, byToken, order, createOrder, receivePayment,
+    db, directory, settings, updateSettings, saveMail, saveMarketing, addFile, audit, grant, byToken, order, createOrder, receivePayment,
     refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat,
     queueStarsInvoice, hasInvoice, promptForEmail, emailDraft,
     enqueue, takeDelivery, finishDelivery, allow,
@@ -408,8 +427,14 @@ export function createStore(directory) {
     hasChat: (id) => Boolean(get("SELECT 1 FROM chats WHERE telegram_id = ? LIMIT 1", id)),
     setProxyHealth: (health) => writeSetting("proxyHealth", health),
     setTelegramAvatar: (revision) => writeSetting("telegramAvatar", revision),
+    adConversions: (counter, start, end) => all(`SELECT a.yclid, a.client_id, o.paid_at, o.amount
+      FROM order_attribution a JOIN orders o ON o.id = a.order_id
+      WHERE a.counter = ? AND (a.yclid <> '' OR a.client_id <> '') AND o.status = 'paid'
+        AND o.test = 0 AND o.currency = 'RUB' AND o.paid_at >= ? AND o.paid_at < ?
+      ORDER BY o.paid_at, o.id`, counter, start, end),
     snapshot: (offset = 0) => ({
-      orders: all("SELECT * FROM orders ORDER BY created_at DESC LIMIT 50 OFFSET ?", offset),
+      orders: all(`SELECT o.*, a.campaigns FROM orders o LEFT JOIN order_attribution a ON a.order_id = o.id
+        ORDER BY o.created_at DESC LIMIT 50 OFFSET ?`, offset),
       payments: all("SELECT * FROM payments ORDER BY recorded_at DESC LIMIT 50 OFFSET ?", offset),
       chats: all("SELECT * FROM chats ORDER BY created_at DESC LIMIT 50 OFFSET ?", offset),
       deliveries: all(`SELECT id, order_id, channel, destination, kind, mode, state, attempts, error, created_at, sent_at

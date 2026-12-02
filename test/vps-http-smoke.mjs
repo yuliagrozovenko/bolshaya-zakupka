@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { exportDates } from "../server/marketing.mjs";
 
 const origin = "https://shop.example.test";
 const base = "http://127.0.0.1:4328";
@@ -45,13 +46,37 @@ assert.match(setup.headers.get("location") || "", /result=saved/);
 const storefront = await (await fetchPage("/")).text();
 assert.match(storefront, /Кошелёк ЮMoney/);
 assert.match(storefront, /<meta name="referrer" content="strict-origin"/);
+const taggedLanding = await (await fetchPage("/?utm_source=yandex&yclid=123456")).text();
+assert.match(taggedLanding, /rel="canonical" href="https:\/\/shop\.example\.test\//);
+assert.match(taggedLanding, /name="robots" content="index, follow"/);
+assert.match(taggedLanding, /"price":1000,"priceCurrency":"RUB"/);
+assert.match(taggedLanding, /property="og:image" content="https:\/\/shop\.example\.test\/media\/share-book\.jpg"/);
+assert.match(await (await fetchPage("/robots.txt")).text(), /Sitemap: https:\/\/shop\.example\.test\/sitemap\.xml/);
+assert.deepEqual([...(await (await fetchPage("/sitemap.xml")).text()).matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => match[1]), [`${origin}/`]);
+assert.match(await (await fetchPage("/recover")).text(), /name="robots" content="noindex, nofollow"/);
+assert.equal((await fetchPage("/mini")).headers.get("x-robots-tag"), "noindex, nofollow");
+assert(!storefront.includes("data-metrika"));
+const counter = "12345678";
+const marketing = await post("/admin", new URLSearchParams({
+  action: "marketing", counter, yandex: "yandex-verification-code", google: "google-verification-code",
+  policyUrl: `${origin}/privacy`,
+}), adminCookie);
+assert.match(marketing.headers.get("location") || "", /result=saved#marketing/);
+const tracked = await (await fetchPage("/")).text();
+assert.match(tracked, /data-metrika="12345678"/);
+assert.match(tracked, /name="yandex-verification" content="yandex-verification-code"/);
+assert.match(tracked, /name="google-site-verification" content="google-verification-code"/);
 for (const invalidOrigin of ["null", "https://other.example.test"]) {
   const denied = await post("/api/checkout", new URLSearchParams({ method: "wallet_card" }), null, { Origin: invalidOrigin });
   assert.equal(denied.status, 403);
   assert.equal(usernameCookie(denied, "zakupka_order"), undefined);
 }
 
-const checkout = await post("/api/checkout", new URLSearchParams({ method: "wallet_card", email }));
+const checkout = await post("/api/checkout", new URLSearchParams({
+  method: "wallet_card", email, advertising: JSON.stringify({
+    counter, clientId: "123456789", yclid: "987654321", utm_source: "yandex", utm_campaign: "book_search",
+  }),
+}));
 assert.equal(checkout.status, 303);
 assert.equal(checkout.headers.get("Referrer-Policy"), "strict-origin");
 const buyerKey = usernameCookie(checkout, "zakupka_order");
@@ -69,6 +94,10 @@ assert.equal(await (await fetchPage(checkoutPath)).text(), checkoutHtml);
 assert.equal((await fetchPage("/api/checkout")).headers.get("location"), "/order");
 const download = () => fetchPage(`/api/download?order=${buyerKey}`);
 assert.equal((await download()).status, 403);
+const conversions = (cookie = adminCookie) => post("/admin",
+  new URLSearchParams({ action: "conversions", day: exportDates().last }), cookie);
+const emptyCsv = "ClientId,Yclid,Target,DateTime,Price,Currency\r\n";
+assert.equal(await (await conversions()).text(), emptyCsv);
 
 const id = `smoke-${randomUUID()}`;
 const notice = {
@@ -79,6 +108,10 @@ const canonical = Object.entries(notice).sort().map(([key, value]) => `${key}=${
 const sign = createHmac("sha256", "fixture-wallet-hmac").update(canonical).digest("hex");
 const payment = await post("/api/payments/yoomoney", new URLSearchParams({ ...notice, sign }));
 assert.equal(payment.status, 200);
+const exported = await conversions();
+assert.match(exported.headers.get("content-disposition"), /^attachment; filename="metrika-/);
+assert.match(await exported.text(), /^ClientId,Yclid,Target,DateTime,Price,Currency\r\n123456789,987654321,book_purchase,\d+,1000\.00,RUB\r\n$/);
+assert.equal((await conversions("bogus=1")).status, 401);
 const paidPage = await (await fetchPage(`/order?order=${buyerKey}`)).text();
 assert.match(paidPage, /Книга ваша/);
 assert.match(paidPage, /<meta name="referrer" content="strict-origin"/);

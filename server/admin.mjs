@@ -4,6 +4,7 @@ import { esc, html, redirect } from "./http.mjs";
 import { adminReady, authorized, equal, privateHeaders, sameOrigin, secure, sessionCookie } from "./security.mjs";
 import { orderIdValid, starsFor, validTelegramId } from "./store.mjs";
 import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
+import { conversionFile, exportDates, marketingSettings, purchaseGoal } from "./marketing.mjs";
 
 const date = (timestamp) => timestamp ? new Date(timestamp).toLocaleString("ru-RU") : "—";
 const statusNames = { pending: "Ожидает", paid: "Оплачен", refunded: "Возврат", review: "На проверку",
@@ -14,6 +15,7 @@ const providerName = (name) => providers[name] || name;
 const eventNames = {
   settings_updated: "Настройки обновлены",
   email_settings_updated: "Настройки почты обновлены",
+  marketing_settings_updated: "Настройки SEO и рекламы обновлены",
   file_replaced: "PDF заменён",
   telegram_terms_accepted: "Условия покупки приняты в Telegram",
   payment_refunded: "Возврат платежа",
@@ -45,12 +47,15 @@ function login(error = "", status = 200) {
 
 function renderOrder(order, settings) {
   const chips = [order.email, order.telegram_id ? `Telegram ${order.telegram_id}` : ""].filter(Boolean).join(" · ");
+  const campaign = order.campaigns && JSON.parse(order.campaigns);
+  const source = campaign && [campaign.utm_source, campaign.utm_medium, campaign.utm_campaign].filter(Boolean).join(" / ");
   const send = (channel) => `<form method="post" class="inline">${action("send")}${hidden("id", order.id)}${hidden("channel", channel)}
     <label>${channelLabel(channel)}<select name="mode">${modeOptions(settings[channel === "email" ? "emailMode" : "telegramMode"])}</select></label>
     <button class="secondary">Отправить</button></form>`;
   return `<details class="record"><summary><strong>${esc(price(order.amount, order.currency))}</strong> · ${esc(state(order.status))}
     ${order.test ? " · Тест" : ""} · ${esc(providerName(order.provider))}<small>${esc(date(order.created_at))} · ${esc(chips || "Без контакта")}</small></summary>
     <div class="record-body"><p>Заказ <span class="mono">${esc(order.id)}</span></p><p>Версия PDF <span class="mono">${esc(order.file_id)}</span></p>
+    ${source ? `<p>Источник рекламы · ${esc(source)}</p>` : ""}
     ${order.status === "paid" && order.email ? send("email") : ""}
     ${order.status === "paid" && order.telegram_id ? send("telegram") : ""}
     <form method="post">${action("note")}${hidden("id", order.id)}<label>Заметка о проверке
@@ -66,11 +71,13 @@ function dashboard(store, config, page, feedback) {
   const next = Object.values(data).some((items) => items.length === 50);
   const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs ?? "—", proxy.failures]);
   const mail = mailFormValues(config, settings);
+  const marketing = settings.marketing || {};
+  const exportDays = exportDates();
   return html(`<main class="dashboard">
     <header class="bar"><div><p class="caption">Большая закупка</p><h1>Панель продавца</h1></div>
     <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
     <nav><a href="#orders">Заказы</a><a href="#payments">Платежи</a><a href="#messages">Чаты</a>
-      <a href="#delivery">Доставка</a><a href="#config">Настройки</a></nav>
+      <a href="#delivery">Доставка</a><a href="#config">Настройки</a><a href="#marketing">SEO и реклама</a></nav>
     ${feedback ? `<p class="feedback" role="status">${esc(feedback)}</p>` : ""}
     <section id="orders"><h2>Заказы</h2>${data.orders.length ? data.orders.map((order) => renderOrder(order, settings)).join("") : empty}</section>
     <section id="payments"><h2 id="payments-heading">История платежей</h2>${table("payments", ["Дата", "Провайдер", "Сумма", "Статус", "Операция", "Заказ"],
@@ -118,6 +125,18 @@ function dashboard(store, config, page, feedback) {
       <h3 id="proxy-heading">Прокси Telegram</h3>${table("proxy", ["Маршрут", "Задержка, мс", "Ошибок подряд"], proxyRows)}
       <h3 id="audit-heading">Журнал событий</h3>${table("audit", ["Дата", "Действие", "Объект"],
         data.audit.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]))}
+    </section>
+    <section id="marketing"><h2>SEO и реклама</h2>
+      <form method="post">${action("marketing")}<div class="fields">
+        <label>Номер счётчика Яндекс Метрики<input name="counter" inputmode="numeric" pattern="[1-9][0-9]{0,14}" maxlength="15" value="${esc(marketing.counter)}"></label>
+        <label>Код подтверждения Яндекс Вебмастера<input name="yandex" maxlength="160" value="${esc(marketing.yandex)}"></label>
+        <label>Код подтверждения Google Search Console<input name="google" maxlength="160" value="${esc(marketing.google)}"></label>
+        <label>Ссылка на политику конфиденциальности<input name="policyUrl" type="url" maxlength="400" value="${esc(marketing.policyUrl)}"></label>
+      </div><button>Сохранить SEO и рекламу</button></form>
+      <p>Карта сайта · <a href="/sitemap.xml">sitemap.xml</a>. Цель в Метрике · <code>${purchaseGoal}</code>.</p>
+      ${marketing.counter ? `<form method="post" class="inline">${action("conversions")}
+        <label>Дата оплаты по Новосибирску<input name="day" type="date" min="${exportDays.first}" max="${exportDays.last}" value="${exportDays.yesterday}" required></label>
+        <button class="secondary">Скачать оплаченные конверсии CSV</button></form>` : "<p>Укажите номер счётчика, чтобы включить настройки аналитики на лендинге и выгрузку конверсий.</p>"}
     </section>
   </main>`);
 }
@@ -171,6 +190,17 @@ export async function adminPost(request) {
         return back("invalid", "#email");
       }
     }
+    if (verb === "marketing") {
+      store.saveMarketing(marketingSettings(form));
+      return back("saved", "#marketing");
+    }
+    if (verb === "conversions") {
+      const date = form.get("day");
+      const csv = conversionFile(store, store.settings().marketing?.counter, date);
+      if (!csv) return back("invalid", "#marketing");
+      return new Response(csv, { headers: { ...privateHeaders, "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="metrika-${date}.csv"` } });
+    }
     if (verb === "settings") {
       store.updateSettings({ rubles: Number(form.get("rubles")), starKopeks: Number(form.get("starKopeks")),
         support: String(form.get("support") || "").trim(), termsUrl: String(form.get("termsUrl") || "").trim(),
@@ -197,7 +227,8 @@ export async function adminPost(request) {
       }
     }
   } catch {
-    return back(verb === "upload" ? "upload" : "invalid", verb === "upload" ? "#config" : "");
+    const section = verb === "marketing" || verb === "conversions" ? "#marketing" : verb === "upload" ? "#config" : "";
+    return back(verb === "upload" ? "upload" : "invalid", section);
   }
   return back("invalid");
 }
