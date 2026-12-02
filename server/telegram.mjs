@@ -30,11 +30,14 @@ function agentFor(address) {
 
 function encodeBody(body, attachment) {
   if (!attachment) return { buffer: Buffer.from(JSON.stringify(body)), type: "application/json" };
+  const file = Buffer.isBuffer(attachment)
+    ? { field: "document", filename: "bolshaya-zakupka.pdf", type: "application/pdf", bytes: attachment }
+    : attachment;
   const boundary = "commerce-" + randomBytes(18).toString("hex");
   const parts = Object.entries(body).map(([name, value]) => Buffer.from(
     `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${typeof value === "object" ? JSON.stringify(value) : value}\r\n`));
-  parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="bolshaya-zakupka.pdf"\r\nContent-Type: application/pdf\r\n\r\n`),
-    attachment, Buffer.from(`\r\n--${boundary}--\r\n`));
+  parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${file.field}"; filename="${file.filename}"\r\nContent-Type: ${file.type}\r\n\r\n`),
+    file.bytes, Buffer.from(`\r\n--${boundary}--\r\n`));
   return { buffer: Buffer.concat(parts), type: `multipart/form-data; boundary=${boundary}` };
 }
 

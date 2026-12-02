@@ -40,6 +40,7 @@ export function moneyNotice(raw, secret) {
   const canonical = [...params.keys()].filter((key) => key !== "sign").sort()
     .map((key) => `${key}=${encode(params.get(key))}`).join("&");
   if (!equal(params.get("sign"), createHmac("sha256", secret).update(canonical).digest("hex"))) return undefined;
+  if (params.get("test_notification") === "true") return null;
 
   const label = params.get("label");
   const operation = params.get("operation_id");

@@ -1,5 +1,6 @@
 import { starsInvoice, starsProof, starsReady } from "./stars.mjs";
 import { StarsQuoteChanged, starsFor, validTelegramId } from "./store.mjs";
+import { miniAppUrl } from "./bot-brand.mjs";
 
 export async function handleTelegramUpdate(update, { config, store, telegram }) {
   const info = update.pre_checkout_query;
@@ -34,8 +35,8 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   }
   if (!validTelegramId(sender) || chat?.type !== "private" || String(chat.id) !== sender) return;
 
-  const send = (body, keyboard) => store.enqueue({
-    channel: "telegram", destination: sender, kind: "message",
+  const send = (body, keyboard, kind = "message") => store.enqueue({
+    channel: "telegram", destination: sender, kind,
     body: JSON.stringify({ text: body, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) }),
     dedupe: `reply:${update.update_id}`,
   });
@@ -58,10 +59,13 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     return;
   }
   const settings = store.settings();
+  const sendSupport = () => send(settings.support ? `Поддержка по оплате: ${settings.support}\nМожете также написать сюда.`
+    : "Опишите вопрос об оплате в этом чате.");
   if (click) {
     await telegram.call("answerCallbackQuery", { callback_query_id: click.id }, { timeout: 2500 }).catch(() => undefined);
     const history = /^orders:(\d{1,4})$/.exec(click.data ?? "");
     if (history) { sendOrders(Number(history[1])); return; }
+    if (click.data === "support") { sendSupport(); return; }
     if (click.data === "buy") { send("Актуальная цена доступна по /buy."); return; }
     const quote = /^buy:([1-9]\d{0,4})$/.exec(click.data ?? "");
     if (!quote) return;
@@ -97,20 +101,24 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   store.logChat(sender, message.message_id, "in", text);
   if (command === "/orders") { sendOrders(0); return; }
   if (command === "/terms") { send(settings.termsUrl || "Условия пока не опубликованы."); return; }
-  if (command === "/paysupport") {
-    send(settings.support ? `Поддержка по оплате: ${settings.support}\nМожете также написать сюда.`
-      : "Опишите вопрос об оплате в этом чате.");
-    return;
-  }
+  if (command === "/paysupport") { sendSupport(); return; }
   if (["/start", "/buy", "/menu"].includes(command)) {
     const keyboard = [];
     const price = starsFor(settings);
-    if (settings.termsUrl && starsReady(config, settings)) keyboard.push(
+    const selling = starsReady(config, settings);
+    if (selling) keyboard.push(
       [{ text: "Условия покупки", url: settings.termsUrl }],
       [{ text: `Принять условия и купить за ${price} Stars`, callback_data: `buy:${price}` }],
     );
-    if (config.origin.startsWith("https://")) keyboard.push([{ text: "Открыть книгу в Mini App", web_app: { url: `${config.origin}/mini` } }]);
-    send(`Электронная книга «Большая закупка».\nВаши покупки доступны по /orders.`, keyboard.length ? keyboard : undefined);
+    const url = miniAppUrl(config.origin);
+    if (url) keyboard.push([{ text: "Открыть книгу", web_app: { url } }]);
+    keyboard.push([
+      { text: "Мои покупки", callback_data: "orders:0" },
+      { text: "Поддержка", callback_data: "support" },
+    ]);
+    const intro = "«Большая закупка» — PDF-книга с меню, списком покупок и рецептами домашних заготовок на 2–3 недели.";
+    const status = command === "/buy" && !selling ? "\n\nОплата пока недоступна." : "";
+    send(intro + status, keyboard, command === "/start" ? "welcome" : "message");
     return;
   }
   send("Сообщение передано продавцу.");

@@ -373,6 +373,7 @@ export function createStore(directory) {
     setCursor: (offset) => writeSetting("telegramOffset", offset),
     hasChat: (id) => Boolean(get("SELECT 1 FROM chats WHERE telegram_id = ? LIMIT 1", id)),
     setProxyHealth: (health) => writeSetting("proxyHealth", health),
+    setTelegramAvatar: (revision) => writeSetting("telegramAvatar", revision),
     snapshot: (offset = 0) => ({
       orders: all("SELECT * FROM orders ORDER BY created_at DESC LIMIT 50 OFFSET ?", offset),
       payments: all("SELECT * FROM payments ORDER BY recorded_at DESC LIMIT 50 OFFSET ?", offset),

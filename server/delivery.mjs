@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import nodemailer from "nodemailer";
 import { pdfPath } from "./files.mjs";
 import { syncKassa } from "./payments.mjs";
+import { welcomeImage } from "./bot-brand.mjs";
 
 const day = 86_400_000;
 
@@ -37,6 +38,19 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
         const sent = await telegram.call(job.kind === "message" ? "sendMessage" : "sendInvoice",
           { ...body, chat_id: job.destination });
         store.logChat(job.destination, sent.message_id, "out", job.kind === "invoice" ? "Счёт Telegram Stars" : body.text);
+      } else if (job.kind === "welcome") {
+        if (!telegram) throw new Error("Telegram пока не настроен");
+        const { text, ...markup } = JSON.parse(job.body);
+        const chat_id = job.destination;
+        const bytes = await readFile(welcomeImage).catch(() => undefined);
+        const rendered = bytes && await telegram.call("sendPhoto", { chat_id, caption: text, ...markup }, {
+          attachment: { field: "photo", filename: "telegram-welcome.jpg", type: "image/jpeg", bytes },
+        }).catch((error) => {
+          if (error.code === 400) return undefined;
+          throw error;
+        });
+        const sent = rendered || await telegram.call("sendMessage", { chat_id, text, ...markup });
+        store.logChat(chat_id, sent.message_id, "out", text);
       } else if (job.kind === "recovery") {
         const urls = JSON.parse(job.body).map((id) => store.order(id))
           .filter((order) => order?.email === job.destination && order.status === "paid")

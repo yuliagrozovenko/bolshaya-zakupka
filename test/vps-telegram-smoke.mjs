@@ -96,6 +96,16 @@ async function originalDownload(url) {
 
 await wait(() => request("/").then((response) => response.ok).catch(() => false), "Production app did not start");
 if (process.argv[2] === "buy") {
+  const branding = await call("setChatMenuButton", (params) => params.menu_button?.type === "web_app");
+  assert.equal(branding.menu_button.web_app.url, `${origin}/mini`);
+  const avatar = await call("setMyProfilePhoto", (params) => params.photo?.type === "static");
+  assert.equal(avatar.photo.photo, "attach://avatar");
+  assert.equal(avatar.contentType, "image/jpeg");
+  const profile = await call("setMyName", (params) => params.name === "Большая закупка");
+  assert.equal(profile.name, "Большая закупка");
+  assert.match((await call("setMyDescription", (params) => params.description)).description, /домашних заготовок/);
+  assert.match((await call("setMyShortDescription", (params) => params.short_description)).short_description, /PDF/);
+  assert((await call("setMyCommands", (params) => params.commands)).commands.some((entry) => entry.command === "paysupport"));
   const admin = await adminHeaders();
   await uploadPdf(original, admin);
   const settings = await post("/admin", new URLSearchParams({
@@ -111,6 +121,13 @@ if (process.argv[2] === "buy") {
   assert.match(invoiceUrl, /^https:\/\/t\.me\/\$fixture-/);
   const miniInvoice = await call("createInvoiceLink", (params) => invoiceUrl.endsWith(params.payload));
   assertInvoice(miniInvoice);
+
+  await updates(message(botBuyer, { text: "/start" }));
+  const welcome = await call("sendPhoto", (params) => String(params.chat_id) === String(botBuyer));
+  assert.match(welcome.caption, /Большая закупка/);
+  const welcomeButtons = welcome.reply_markup.inline_keyboard.flat();
+  assert.equal(welcomeButtons.find((button) => button.web_app).web_app.url, `${origin}/mini`);
+  assert(welcomeButtons.some((button) => button.callback_data === "support"));
 
   await updates(message(botBuyer, { text: "/buy" }));
   const prompt = await call("sendMessage", (params) => String(params.chat_id) === String(botBuyer) && params.reply_markup?.inline_keyboard);
@@ -153,6 +170,7 @@ if (process.argv[2] === "buy") {
   await originalDownload(history.reply_markup.inline_keyboard[0][0].url);
   const docs = (await telegramCalls()).filter((item) => item.method === "sendDocument");
   assert.deepEqual(docs.map(({ params }) => String(params.chat_id)).sort(), [miniBuyer, botBuyer].map(String).sort());
+  assert.equal((await telegramCalls()).filter(({ method }) => method === "setMyProfilePhoto").length, 1);
 
   await updates(message(miniBuyer, { from: { id: 123, is_bot: true }, refunded_payment: {
     invoice_payload: purchase.id, currency: "XTR", total_amount: quote, telegram_payment_charge_id: "mini-charge",

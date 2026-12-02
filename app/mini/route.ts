@@ -3,7 +3,7 @@ import { html } from "../../server/http.mjs";
 export function GET() {
   return html(`<main class="panel mini">
     <header class="mini-intro">
-      <img class="mini-cover" src="/media/cover.webp" alt="Обложка книги «Большая закупка»" width="125" height="177">
+      <img class="mini-cover" src="/media/telegram-avatar.jpg" alt="" width="480" height="480">
       <div><p class="caption">Кулинарная книга в PDF</p><h1>Большая закупка</h1><p>Рецепты домашних заготовок</p></div>
     </header>
     <form id="buy">

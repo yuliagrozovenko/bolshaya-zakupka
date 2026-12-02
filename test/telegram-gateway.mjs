@@ -28,6 +28,14 @@ if (command === "certificates") {
 async function serve() {
   const updates = [];
   const calls = [];
+  const profile = { name: "", description: "", short_description: "", commands: [], menu_button: { type: "commands" } };
+  const profileFields = {
+    getMyName: "name", setMyName: "name",
+    getMyDescription: "description", setMyDescription: "description",
+    getMyShortDescription: "short_description", setMyShortDescription: "short_description",
+    getMyCommands: "commands", setMyCommands: "commands",
+    getChatMenuButton: "menu_button", setChatMenuButton: "menu_button",
+  };
   let messageId = 1;
   const json = (res, body, status = 200) => {
     res.writeHead(status, { "Content-Type": "application/json" });
@@ -44,12 +52,32 @@ async function serve() {
       const method = req.url.slice(botPrefix.length);
       const body = await bytes(req);
       let params;
-      if (method === "sendDocument") {
+      if (["sendDocument", "sendPhoto", "setMyProfilePhoto"].includes(method)) {
         const form = await new Response(body, { headers: { "Content-Type": req.headers["content-type"] } }).formData();
-        const document = Buffer.from(await form.get("document").arrayBuffer());
-        params = { chat_id: form.get("chat_id"), sha256: createHash("sha256").update(document).digest("hex") };
+        const field = { sendDocument: "document", sendPhoto: "photo", setMyProfilePhoto: "avatar" }[method];
+        const file = form.get(field);
+        const content = Buffer.from(await file.arrayBuffer());
+        params = { chat_id: form.get("chat_id"), sha256: createHash("sha256").update(content).digest("hex") };
+        if (method === "sendPhoto") {
+          params.caption = form.get("caption");
+          params.reply_markup = JSON.parse(form.get("reply_markup"));
+        } else if (method === "setMyProfilePhoto") {
+          params.photo = JSON.parse(form.get("photo"));
+          params.contentType = file.type;
+        }
       } else {
         params = JSON.parse(body);
+      }
+
+      const field = profileFields[method];
+      if (field) {
+        if (method.startsWith("set")) {
+          profile[field] = params[field];
+          calls.push({ method, params });
+          return json(res, { ok: true, result: true });
+        }
+        const result = field === "commands" || field === "menu_button" ? profile[field] : { [field]: profile[field] };
+        return json(res, { ok: true, result });
       }
 
       switch (method) {
@@ -64,12 +92,14 @@ async function serve() {
           calls.push({ method, params });
           return json(res, { ok: true, result: `https://t.me/$fixture-${params.payload}` });
         case "sendMessage":
+        case "sendPhoto":
         case "sendInvoice":
         case "sendDocument":
           calls.push({ method, params });
           return json(res, { ok: true, result: { message_id: messageId++ } });
         case "answerPreCheckoutQuery":
         case "answerCallbackQuery":
+        case "setMyProfilePhoto":
           calls.push({ method, params });
           return json(res, { ok: true, result: true });
         default:

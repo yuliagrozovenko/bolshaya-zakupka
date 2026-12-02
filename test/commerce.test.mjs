@@ -49,6 +49,7 @@ test("ЮMoney confirms an exact order, replays grant no new deliveries, and orig
   const body = yoomoneyProof({ label: form.label });
   assert.equal(moneyNotice(body.replace("970.00", "999.00"), "demo"), undefined);
   assert.equal(moneyNotice(body + "&currency=643", "demo"), undefined);
+  assert.equal(moneyNotice(yoomoneyProof({ label: form.label, test_notification: "true" }), "demo"), null);
   const wrongAmount = moneyNotice(yoomoneyProof({ label: form.label, operation_id: "wrong", withdraw_amount: "990.00" }), "demo");
   assert.equal(store.receivePayment(wrongAmount), "review");
   assert.equal(downloadResponse(store, token).status, 403);

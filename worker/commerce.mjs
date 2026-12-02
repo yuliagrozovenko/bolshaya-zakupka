@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { runtime } from "../server/config.mjs";
 import { telegramClient } from "../server/telegram.mjs";
 import { handleTelegramBatch } from "../server/bot.mjs";
+import { syncBotBranding } from "../server/bot-brand.mjs";
 import { deliveryWorker } from "../server/delivery.mjs";
 
 const { config, store } = runtime();
@@ -15,8 +16,27 @@ if (config.telegramToken) {
 }
 const deliverOne = deliveryWorker({ config, store, telegram });
 let stopping = false;
-process.on("SIGTERM", () => { stopping = true; });
-process.on("SIGINT", () => { stopping = true; });
+const startup = new AbortController();
+const stop = () => { stopping = true; startup.abort(); };
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+
+async function configureBot() {
+  for (let attempt = 1; attempt <= 3 && !stopping; attempt++) {
+    try {
+      const { failed, menuConfirmed } = await syncBotBranding({ config, store, telegram });
+      if (!failed.length) {
+        console.info("Оформление Telegram-бота синхронизировано");
+        if (!menuConfirmed) console.warn("Telegram пока не подтвердил кнопку меню. Кнопка Mini App доступна по /start.");
+        return;
+      }
+      console.warn("Telegram не применил настройки: " + failed.join(", "));
+    } catch {
+      console.warn("Не удалось проверить настройки Telegram-бота");
+    }
+    if (attempt < 3) await sleep(15_000, undefined, { signal: startup.signal }).catch(() => undefined);
+  }
+}
 
 async function poll() {
   if (!telegram) return;
@@ -49,7 +69,7 @@ const health = telegram ? setInterval(() => {
 }, 30_000) : null;
 if (telegram) await telegram.probe().then(() => store.setProxyHealth(telegram.health()));
 const loops = [poll()];
-if (telegram) loops.push(deliver("telegram"));
+if (telegram) loops.push(deliver("telegram"), configureBot());
 if (config.smtpUrl && config.smtpFrom) loops.push(deliver("email"));
 // Keep the VPS worker alive before its delivery channels have been configured.
 while (!stopping && !telegram && !(config.smtpUrl && config.smtpFrom)) await sleep(1000);
