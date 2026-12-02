@@ -51,7 +51,7 @@ export async function POST(request: Request) {
   const order = orderIdValid(body.id) ? store.order(body.id) : undefined;
   if (!order || order.telegram_id !== user.id || order.status !== "paid") return json({ message: "Покупка не найдена." }, 404);
   if (body.action === "download") {
-    return json({ url: `${config.origin}/api/download?order=${store.grant(order.id, "download", 30 * 60_000)}` });
+    return json({ url: `${config.origin}/download?order=${store.grant(order.id, "download", 30 * 60_000)}` });
   }
   if (body.action === "email" && config.smtpUrl && config.smtpFrom && typeof body.email === "string"
       && store.addEmail(order.id, user.id, body.email.trim())) return json({ message: "Письмо поставлено в очередь." });

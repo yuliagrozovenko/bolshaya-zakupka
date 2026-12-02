@@ -7,7 +7,9 @@ import { privateHeaders } from "./security.mjs";
 import { orderIdValid } from "./store.mjs";
 
 export const maxPdfBytes = 20 * 1024 * 1024;
+const downloadBlockSize = 16 * 1024;
 const header = Buffer.from("%PDF-");
+const testFile = Buffer.from("Тестовая оплата подтверждена.");
 
 export function pdfPath(directory, id) {
   if (!orderIdValid(id)) throw new Error("Неизвестный файл");
@@ -36,23 +38,56 @@ export async function uploadPdf(store, name, input) {
   }
 }
 
-export function downloadResponse(store, token) {
-  const order = store.byToken(token, "buyer") ?? store.byToken(token, "download");
+function downloadableFile(store, order) {
   if (order?.status !== "paid") return new Response("Доступ к скачиванию закрыт", { status: 403, headers: privateHeaders });
   const file = store.file(order.file_id);
   if (!file) return new Response("Файл временно недоступен", { status: 503, headers: privateHeaders });
-  if (order.test) {
-    return new Response("Тестовая оплата подтверждена.", { headers: {
-      ...privateHeaders, "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": "attachment; filename=test.txt",
-    } });
-  }
+  if (order.test) return {
+    name: "test.txt", size: testFile.length, digest: createHash("sha256").update(testFile).digest("hex"),
+    type: "text/plain; charset=utf-8", bytes: testFile,
+  };
   const path = pdfPath(store.directory, file.id);
   const info = statSync(path, { throwIfNoEntry: false });
   if (!info?.isFile() || info.size !== file.size) return new Response("Файл временно недоступен", { status: 503, headers: privateHeaders });
-  return new Response(Readable.toWeb(createReadStream(path)), { headers: {
+  return { ...file, path, type: "application/pdf" };
+}
+
+const fileContent = (file, start, end) => file.bytes
+  ? file.bytes.subarray(start, end + 1)
+  : Readable.toWeb(createReadStream(file.path, { start, end }));
+
+export function downloadResponse(store, token) {
+  const file = downloadableFile(store, store.byToken(token, "buyer") ?? store.byToken(token, "download"));
+  if (file instanceof Response) return file;
+  const disposition = file.bytes ? "attachment; filename=test.txt"
+    : `attachment; filename="bolshaya-zakupka.pdf"; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, "%27")}`;
+  return new Response(fileContent(file, 0, file.size - 1), { headers: {
     ...privateHeaders,
-    "Content-Type": "application/pdf",
+    "Content-Type": file.type,
     "Content-Length": String(file.size),
-    "Content-Disposition": `attachment; filename="bolshaya-zakupka.pdf"; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, "%27")}`,
+    "Content-Disposition": disposition,
+  } });
+}
+
+export function downloadManifest(store, order) {
+  const file = downloadableFile(store, order);
+  if (file instanceof Response) return file;
+  return Response.json({
+    name: file.name, size: file.size, sha256: file.digest, type: file.type, blockSize: downloadBlockSize,
+    ticket: store.grant(order.id, "transfer", 30 * 60_000),
+  }, { headers: privateHeaders });
+}
+
+export function downloadBlock(store, ticket, offset, length) {
+  const file = downloadableFile(store, store.byToken(ticket, "transfer"));
+  if (file instanceof Response) return file;
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1
+      || length > downloadBlockSize || offset + length > file.size) {
+    return new Response("Некорректный диапазон", { status: 416, headers: privateHeaders });
+  }
+  return new Response(fileContent(file, offset, offset + length - 1), { headers: {
+    ...privateHeaders,
+    "Content-Type": "application/octet-stream",
+    "Content-Length": String(length),
   } });
 }

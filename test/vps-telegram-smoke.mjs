@@ -89,7 +89,11 @@ function checkout(account, payload, id) {
 async function originalDownload(url) {
   const remote = new URL(url);
   assert.equal(remote.origin, origin);
-  const response = await request(remote.pathname + remote.search);
+  assert.equal(remote.pathname, "/download");
+  const page = await request(remote.pathname + remote.search);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /download-pdf\.js/);
+  const response = await request("/api/download" + remote.search);
   assert.equal(response.status, 200);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), original);
 }

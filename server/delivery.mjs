@@ -21,7 +21,7 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
   };
   const bookLink = (id, kind, duration) => {
     const token = store.grant(id, kind, duration);
-    return `${config.origin}${kind === "buyer" ? "/order" : "/api/download"}?order=${token}`;
+    return `${config.origin}${kind === "buyer" ? "/order" : "/download"}?order=${token}`;
   };
   const mail = (job, subject, text, attachments = []) =>
     mailTransport().sendMail({ from: config.smtpFrom, to: job.destination, subject, text, attachments,

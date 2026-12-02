@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const origin = "https://shop.example.test";
 const base = "http://127.0.0.1:4328";
 const email = "buyer@example.test";
 const botSecret = "123:Test_Token";
-const original = Buffer.from("%PDF-1.7\nHTTP Smoke original\n%%EOF");
+const original = Buffer.concat([Buffer.from("%PDF-1.7\nHTTP Smoke original\n"), Buffer.alloc(40_000, 32), Buffer.from("\n%%EOF")]);
 const replacement = Buffer.from("%PDF-1.7\nHTTP Smoke replacement\n%%EOF");
 const fetchPage = (path, params) => fetch(base + path, { signal: AbortSignal.timeout(6000), redirect: "manual", ...params });
 const usernameCookie = (response, name) => response.headers.get("set-cookie")?.match(new RegExp(`(?:^|;\\s*)${name}=([\\w.-]+)`))?.[1];
@@ -53,6 +53,8 @@ const buyerKey = usernameCookie(checkout, "zakupka_order");
 assert(label && buyerKey);
 const download = () => fetchPage(`/api/download?order=${buyerKey}`);
 assert.equal((await download()).status, 403);
+assert.equal((await fetchPage(`/download?order=${buyerKey}`)).status, 403);
+assert.equal((await fetchPage(`/api/download?order=${buyerKey}&manifest=1`)).status, 403);
 
 const id = `smoke-${randomUUID()}`;
 const notice = {
@@ -69,6 +71,24 @@ await uploadPdf(replacement);
 const delivered = await download();
 assert.equal(delivered.status, 200);
 assert.deepEqual(Buffer.from(await delivered.arrayBuffer()), original);
+const readyPage = await fetchPage(`/download?order=${buyerKey}`);
+assert.equal(readyPage.status, 200);
+assert.match(await readyPage.text(), /download-pdf\.js/);
+const manifest = await (await fetchPage(`/api/download?order=${buyerKey}&manifest=1`)).json();
+assert.equal(manifest.size, original.length);
+assert.equal(manifest.sha256, createHash("sha256").update(original).digest("hex"));
+assert(manifest.blockSize < manifest.size);
+const block = (ticket, offset, length) => fetchPage("/api/download?" + new URLSearchParams({ ticket, offset, length }));
+assert.equal((await block(buyerKey, 0, 100)).status, 403);
+assert.equal((await block(manifest.ticket, 0, manifest.blockSize + 1)).status, 416);
+const blocks = [];
+for (let offset = 0; offset < manifest.size; offset += manifest.blockSize) {
+  const length = Math.min(manifest.blockSize, manifest.size - offset);
+  const response = await block(manifest.ticket, offset, length);
+  assert.equal(response.status, 200);
+  blocks.push(Buffer.from(await response.arrayBuffer()));
+}
+assert.deepEqual(Buffer.concat(blocks), original);
 const claim = await post("/api/claim", new URLSearchParams({ order: buyerKey }));
 assert.match(claim.headers.get("location") || "", /^https:\/\/t\.me\/DemoZakupkaBot\?start=claim_\w+/);
 const manual = await post("/admin", new URLSearchParams({ action: "send", id: label.slice(3), channel: "email", mode: "file" }), adminCookie);
