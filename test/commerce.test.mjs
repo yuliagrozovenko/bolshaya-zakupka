@@ -9,7 +9,7 @@ import { uploadPdf, downloadResponse } from "../server/files.mjs";
 import { moneyNotice, moneyFormFields, syncKassa } from "../server/payments.mjs";
 import { authorized, sessionCookie, telegramIdentity } from "../server/security.mjs";
 import { telegramClient } from "../server/telegram.mjs";
-import { handleTelegramUpdate } from "../server/bot.mjs";
+import { handleTelegramBatch, handleTelegramUpdate } from "../server/bot.mjs";
 import { createStarsInvoice } from "../server/stars.mjs";
 import { deliveryWorker } from "../server/delivery.mjs";
 
@@ -98,6 +98,42 @@ test("Telegram identity is signed and bound to the exact purchase and price in S
     successful_payment: { ...pre, telegram_payment_charge_id: "star-1" } } }, ctx);
   assert.equal(store.order(order.id).status, "paid");
   assert.deepEqual(new Set(store.snapshot().deliveries.map((row) => row.destination)), new Set(["813", sampleEmail]));
+});
+
+test("Telegram checkout is answered ahead of slow messages and a repeated button update creates one invoice", async (t) => {
+  const { store } = await fixture(t);
+  const buyer = { id: 813 };
+  const chat = { id: 813, type: "private" };
+  const { order } = createStarsInvoice(store, config, "813");
+  const click = { update_id: 8, callback_query: { id: "buy", from: buyer, data: "buy:400", message: { chat } } };
+  const checkout = { update_id: 9, pre_checkout_query: { id: "pay", from: buyer,
+    invoice_payload: order.id, currency: "XTR", total_amount: 400 } };
+  const calls = [];
+  const context = { store, config, telegram: { call: async (method, body) => calls.push({ method, body }) } };
+  await handleTelegramBatch([click, checkout], context);
+  assert.equal(calls[0].method, "answerPreCheckoutQuery");
+  assert.equal(calls[0].body.ok, true);
+  assert.equal(store.cursor(), 10);
+  await handleTelegramUpdate(click, context);
+  assert.equal(store.snapshot().orders.length, 2);
+  assert.equal(store.snapshot().deliveries.filter((item) => item.kind === "invoice").length, 1);
+});
+
+test("Telegram purchase history pages keep old paid orders reachable behind newer payment attempts", async (t) => {
+  const { store } = await fixture(t);
+  const ids = new Set();
+  for (let index = 0; index < 11; index++) {
+    const { order } = store.createOrder({ provider: "yoomoney", telegramId: "813" });
+    store.receivePayment({ orderId: order.id, provider: "yoomoney", externalId: `paid-${index}`, amount: order.amount, currency: "RUB" });
+    ids.add(order.id);
+  }
+  for (let index = 0; index < 27; index++) store.createOrder({ provider: "stars", telegramId: "813" });
+  const first = store.telegramOrderPage("813", 0, true);
+  const second = store.telegramOrderPage("813", 1, true);
+  assert(first.hasMore);
+  assert(!second.hasMore);
+  assert.deepEqual(new Set([...first.orders, ...second.orders].map((order) => order.id)), ids);
+  assert(store.telegramOrderPage("813", 0).orders.every((order) => order.status === "paid"));
 });
 
 test("manual redelivery and email recovery use the stored buyer and book version", async (t) => {

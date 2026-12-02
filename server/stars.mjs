@@ -6,18 +6,21 @@ export function starsReady(config, settings) {
     && settings.fileId && settings.termsUrl && starsFor(settings));
 }
 
-export function createStarsInvoice(store, config, id, email = null) {
-  if (!starsReady(config, store.settings())) throw new Error("Оплата пока недоступна");
-  const { order } = store.createOrder({ provider: "stars", telegramId: id, email, test: config.telegramTest });
-  store.audit("telegram_terms_accepted", order.id);
-  return { order, invoice: {
+export function starsInvoice(order) {
+  return {
     title,
     description: "Кулинарная книга с рецептами домашних заготовок в PDF.",
     payload: order.id,
     currency: "XTR",
     provider_token: "",
     prices: [{ label: title, amount: order.amount }],
-  } };
+  };
+}
+
+export function createStarsInvoice(store, config, id, email = null, expectedAmount = undefined) {
+  if (!starsReady(config, store.settings())) throw new Error("Оплата пока недоступна");
+  const { order } = store.createOrder({ provider: "stars", telegramId: id, email, test: config.telegramTest, expectedAmount });
+  return { order, invoice: starsInvoice(order) };
 }
 
 export function starsProof(payment, telegramId) {

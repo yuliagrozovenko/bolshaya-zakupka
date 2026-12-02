@@ -14,6 +14,7 @@ export function GET() {
     <p id="status" role="status"></p>
     <h2>Мои покупки</h2>
     <div id="orders"></div>
+    <div id="order-pages" class="inline"></div>
     <button id="refresh" type="button" class="secondary">Обновить список</button>
     <p id="support"></p>
   </main><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/mini-commerce.js" defer></script>`);

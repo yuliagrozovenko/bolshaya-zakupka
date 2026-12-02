@@ -2,7 +2,26 @@ services:
   app:
     ports:
       - "127.0.0.1:4328:3000"
+    environment:
+      TELEGRAM_PROXIES: http://telegram-fixture:8080
+      TELEGRAM_PROXY_REQUIRED: "1"
+      NODE_EXTRA_CA_CERTS: /fixture-ca.pem
+    volumes:
+      - ./.test-certs/telegram.pem:/fixture-ca.pem:ro
   jobs:
     environment:
-      TELEGRAM_BOT_TOKEN: ""
+      TELEGRAM_PROXIES: http://telegram-fixture:8080
+      TELEGRAM_PROXY_REQUIRED: "1"
+      NODE_EXTRA_CA_CERTS: /fixture-ca.pem
       SMTP_URL: ""
+    volumes:
+      - ./.test-certs/telegram.pem:/fixture-ca.pem:ro
+  telegram-fixture:
+    image: bolshaya-zakupka:local
+    user: "${FIXTURE_USER:-1000:1000}"
+    command: ["node", "/telegram-gateway.mjs", "serve", "/fixture-certs"]
+    ports:
+      - "127.0.0.1:4329:8080"
+    volumes:
+      - ./test/telegram-gateway.mjs:/telegram-gateway.mjs:ro
+      - ./.test-certs:/fixture-certs:ro

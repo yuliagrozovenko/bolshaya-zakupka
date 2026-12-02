@@ -1,5 +1,5 @@
-import { createStarsInvoice, starsProof, starsReady } from "./stars.mjs";
-import { starsFor, validTelegramId } from "./store.mjs";
+import { starsInvoice, starsProof, starsReady } from "./stars.mjs";
+import { StarsQuoteChanged, starsFor, validTelegramId } from "./store.mjs";
 
 export async function handleTelegramUpdate(update, { config, store, telegram }) {
   const info = update.pre_checkout_query;
@@ -22,6 +22,16 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   const click = update.callback_query;
   const sender = String((message?.from ?? click?.from)?.id ?? "");
   const chat = message?.chat ?? click?.message?.chat;
+  if (message?.refunded_payment && chat?.type === "private") {
+    const buyer = String(chat.id);
+    const proof = starsProof(message.refunded_payment, buyer);
+    const order = proof && store.order(proof.orderId);
+    if (order?.telegram_id === buyer && order.remote_id === proof.externalId && order.amount === proof.amount
+        && Boolean(order.test) === config.telegramTest && store.refund("stars", proof.externalId)) {
+      store.logChat(buyer, message.message_id, "in", "Возврат Telegram Stars");
+    }
+    return;
+  }
   if (!validTelegramId(sender) || chat?.type !== "private" || String(chat.id) !== sender) return;
 
   const send = (body, keyboard) => store.enqueue({
@@ -29,6 +39,16 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     body: JSON.stringify({ text: body, ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) }),
     dedupe: `reply:${update.update_id}`,
   });
+  const sendOrders = (page) => {
+    const { orders, hasMore } = store.telegramOrderPage(sender, page, true);
+    const keyboard = orders.map((order, index) => [{ text: order.test ? "Тестовый файл" : `Скачать книгу · ${page * 10 + index + 1}`,
+      url: `${config.origin}/api/download?order=${store.grant(order.id, "download", 30 * 86_400_000)}` }]);
+    const navigation = [];
+    if (page > 0) navigation.push({ text: "Новее", callback_data: `orders:${page - 1}` });
+    if (hasMore) navigation.push({ text: "Раньше", callback_data: `orders:${page + 1}` });
+    if (navigation.length) keyboard.push(navigation);
+    send(orders.length ? "Ваши покупки" : "На этой странице покупок пока нет.", keyboard.length ? keyboard : undefined);
+  };
   if (message?.successful_payment) {
     const proof = starsProof(message.successful_payment, sender);
     if (proof && Boolean(store.order(proof.orderId)?.test) === config.telegramTest) {
@@ -37,27 +57,25 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     }
     return;
   }
-  if (message?.refunded_payment) {
-    const proof = starsProof(message.refunded_payment, sender);
-    const order = proof && store.order(proof.orderId);
-    if (order?.telegram_id === sender && order.remote_id === proof.externalId) {
-      store.refund("stars", proof.externalId);
-      store.logChat(sender, message.message_id, "in", "Возврат Telegram Stars");
-    }
-    return;
-  }
-
   const settings = store.settings();
   if (click) {
     await telegram.call("answerCallbackQuery", { callback_query_id: click.id }, { timeout: 2500 }).catch(() => undefined);
-    if (click.data !== "buy") return;
+    const history = /^orders:(\d{1,4})$/.exec(click.data ?? "");
+    if (history) { sendOrders(Number(history[1])); return; }
+    if (click.data === "buy") { send("Актуальная цена доступна по /buy."); return; }
+    const quote = /^buy:([1-9]\d{0,4})$/.exec(click.data ?? "");
+    if (!quote) return;
     if (!starsReady(config, settings)) { send("Оплата пока недоступна."); return; }
     if (!store.allow("stars-invoice:" + sender, 8, 600_000)) { send("Попробуйте оформить заказ позже."); return; }
-    const { order, invoice } = createStarsInvoice(store, config, sender);
-    store.enqueue({
-      orderId: order.id, channel: "telegram", destination: sender, kind: "invoice",
-      body: JSON.stringify({ ...invoice, start_parameter: "buy" }), dedupe: `invoice:${update.update_id}`,
-    });
+    try {
+      store.queueStarsInvoice({
+        telegramId: sender, test: config.telegramTest, expectedAmount: Number(quote[1]), updateId: update.update_id,
+        invoiceFor: (order) => ({ ...starsInvoice(order), start_parameter: "buy" }),
+      });
+    } catch (error) {
+      if (!(error instanceof StarsQuoteChanged)) throw error;
+      send(`${error.message} Откройте /buy.`);
+    }
     return;
   }
 
@@ -77,13 +95,7 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     return;
   }
   store.logChat(sender, message.message_id, "in", text);
-  if (command === "/orders") {
-    const orders = store.recentForTelegram(sender).filter((order) => order.status === "paid").slice(0, 10);
-    const buttons = orders.map((order, index) => [{ text: order.test ? "Тестовый файл" : `Скачать книгу · ${index + 1}`,
-      url: `${config.origin}/api/download?order=${store.grant(order.id, "download", 30 * 86_400_000)}` }]);
-    send(orders.length ? "Ваши покупки" : "Подтверждённых покупок пока нет.", buttons.length ? buttons : undefined);
-    return;
-  }
+  if (command === "/orders") { sendOrders(0); return; }
   if (command === "/terms") { send(settings.termsUrl || "Условия пока не опубликованы."); return; }
   if (command === "/paysupport") {
     send(settings.support ? `Поддержка по оплате: ${settings.support}\nМожете также написать сюда.`
@@ -92,13 +104,36 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   }
   if (["/start", "/buy", "/menu"].includes(command)) {
     const keyboard = [];
+    const price = starsFor(settings);
     if (settings.termsUrl && starsReady(config, settings)) keyboard.push(
       [{ text: "Условия покупки", url: settings.termsUrl }],
-      [{ text: `Принять условия и купить за ${starsFor(settings)} ⭐`, callback_data: "buy" }],
+      [{ text: `Принять условия и купить за ${price} ⭐`, callback_data: `buy:${price}` }],
     );
     if (config.origin.startsWith("https://")) keyboard.push([{ text: "Открыть книгу в Mini App", web_app: { url: `${config.origin}/mini` } }]);
     send(`Электронная книга «Большая закупка».\nВаши покупки доступны по /orders.`, keyboard.length ? keyboard : undefined);
     return;
   }
   send("Сообщение передано продавцу.");
+}
+
+export async function handleTelegramBatch(updates, context, running = () => true) {
+  // Telegram waits only 10 seconds for checkout answers. Start them before
+  // handling ordinary messages, then advance the polling offset in order.
+  const answers = new Map(updates.filter((update) => update.pre_checkout_query).map((update) => [
+    update.update_id, handleTelegramUpdate(update, context).then(() => null, (error) => error),
+  ]));
+  try {
+    for (const update of updates) {
+      if (!running()) break;
+      if (update.pre_checkout_query) {
+        const error = await answers.get(update.update_id);
+        if (error) throw error;
+      } else {
+        await handleTelegramUpdate(update, context);
+      }
+      context.store.setCursor(update.update_id + 1);
+    }
+  } finally {
+    await Promise.all(answers.values());
+  }
 }

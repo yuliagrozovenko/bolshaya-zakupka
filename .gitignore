@@ -7,6 +7,7 @@
 /.openai/
 /.playwright-mcp/
 /coverage/
+/.test-certs/
 /work/
 /outputs/
 *.tsbuildinfo

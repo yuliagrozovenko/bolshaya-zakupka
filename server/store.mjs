@@ -72,6 +72,12 @@ export function starsFor({ rubles, starKopeks }) {
   return amount <= 10_000 ? amount : 0;
 }
 
+export class StarsQuoteChanged extends Error {
+  constructor() {
+    super("Цена обновилась. Проверьте сумму и оформите заказ ещё раз.");
+  }
+}
+
 export function createStore(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(resolve(directory, "commerce.sqlite"));
@@ -149,22 +155,41 @@ export function createStore(directory) {
       WHERE a.digest = ? AND a.kind = ? AND a.expires_at > ?`, digest(token), kind, Date.now()));
   }
 
-  /** @param {{provider:string, email?:string|null, telegramId?:string|null, test?:boolean}} details */
-  function createOrder({ provider, email = null, telegramId = null, test = false }) {
+  /** @param {{provider:string, email?:string|null, telegramId?:string|null, test?:boolean, expectedAmount?:number}} details */
+  function insertOrder({ provider, email = null, telegramId = null, test = false, expectedAmount }) {
     if (!["yoomoney", "yookassa", "stars"].includes(provider)) throw new Error("Неизвестный способ оплаты");
     if (email !== null && !validEmail(email)) throw new Error("Проверьте адрес электронной почты");
     if ((telegramId !== null || provider === "stars") && !validTelegramId(telegramId)) throw new Error("Войдите в Telegram");
+    const config = settings();
+    const currency = provider === "stars" ? "XTR" : "RUB";
+    const total = currency === "XTR" ? starsFor(config) : config.rubles * 100;
+    if (!config.fileId || total <= 0) throw new Error("Продажи пока недоступны");
+    if (provider === "stars" && expectedAmount !== undefined && expectedAmount !== total) throw new StarsQuoteChanged();
+    const id = randomUUID();
+    const now = Date.now();
+    run(`INSERT INTO orders (id, provider, amount, currency, file_id, email, telegram_id, test, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, provider, total, currency, config.fileId,
+    email?.toLowerCase() ?? null, telegramId, test ? 1 : 0, now, now + 60 * 60 * 1000);
+    if (provider === "stars") audit("telegram_terms_accepted", id);
+    return /** @type {Purchase} */ (order(id));
+  }
+
+  /** @param {Parameters<typeof insertOrder>[0]} details */
+  function createOrder(details) {
     return transaction(() => {
-      const config = settings();
-      const currency = provider === "stars" ? "XTR" : "RUB";
-      const total = currency === "XTR" ? starsFor(config) : config.rubles * 100;
-      if (!config.fileId || total <= 0) throw new Error("Продажи пока недоступны");
-      const id = randomUUID();
-      const now = Date.now();
-      run(`INSERT INTO orders (id, provider, amount, currency, file_id, email, telegram_id, test, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, provider, total, currency, config.fileId,
-        email?.toLowerCase() ?? null, telegramId, test ? 1 : 0, now, now + 60 * 60 * 1000);
-      return { order: /** @type {Purchase} */ (order(id)), token: grant(id) };
+      const purchase = insertOrder(details);
+      return { order: purchase, token: grant(purchase.id) };
+    });
+  }
+
+  function queueStarsInvoice({ telegramId, test, expectedAmount, updateId, invoiceFor }) {
+    return transaction(() => {
+      const dedupe = `invoice:${updateId}`;
+      if (get("SELECT 1 FROM outbox WHERE dedupe = ?", dedupe)) return;
+      const purchase = insertOrder({ provider: "stars", telegramId, test, expectedAmount });
+      enqueue({ orderId: purchase.id, channel: "telegram", destination: telegramId, kind: "invoice",
+        body: JSON.stringify(invoiceFor(purchase)), dedupe });
+      return purchase;
     });
   }
 
@@ -265,9 +290,13 @@ export function createStore(directory) {
 
   const addBuyerEmail = (token, email) => attachEmail(email, () => byToken(token, "buyer"));
 
-  /** @returns {{ id: string, status: string, amount: number, currency: string, created_at: number, email: string|null, test: number }[]} */
-  function recentForTelegram(id) {
-    return all("SELECT * FROM orders WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 25", id);
+  /** @returns {{ orders: Purchase[], hasMore: boolean }} */
+  function telegramOrderPage(id, page, paidOnly = false) {
+    const size = 10;
+    const rows = all(`SELECT * FROM orders WHERE telegram_id = ? AND (? = 0 OR status = 'paid')
+      ORDER BY CASE status WHEN 'paid' THEN 0 WHEN 'refunded' THEN 1 ELSE 2 END,
+      COALESCE(paid_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`, id, Number(paidOnly), size + 1, page * size);
+    return { orders: rows.slice(0, size), hasMore: rows.length > size };
   }
 
   function recoverEmail(email) {
@@ -335,7 +364,7 @@ export function createStore(directory) {
 
   return {
     db, directory, settings, updateSettings, addFile, audit, grant, byToken, order, createOrder, receivePayment,
-    refund, approveStars, claim, addEmail, addBuyerEmail, recentForTelegram, recoverEmail, sendManually, noteOrder, logChat,
+    refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat, queueStarsInvoice,
     enqueue, takeDelivery, finishDelivery, allow,
     storeRemoteId: (id, remoteId) => run("UPDATE orders SET remote_id = ? WHERE id = ? AND remote_id IS NULL", remoteId, id),
     byRemoteId: (provider, remoteId) => get("SELECT * FROM orders WHERE provider = ? AND remote_id = ?", provider, remoteId),

@@ -5,6 +5,11 @@ const form = document.getElementById("buy");
 const orders = document.getElementById("orders");
 const terms = document.getElementById("terms");
 const refresh = document.getElementById("refresh");
+const orderPages = document.getElementById("order-pages");
+let currentPage = 0;
+let expectedStars = 0;
+let paying = false;
+let listRequest = 0;
 
 async function api(action, values = {}) {
   if (!webapp?.initData) throw new Error("Откройте приложение через Telegram.");
@@ -31,18 +36,25 @@ function button(text, action) {
   return node;
 }
 
-async function list() {
-  const data = await api("list");
+async function list(page = currentPage) {
+  const request = ++listRequest;
+  const data = await api("list", { page });
+  if (request !== listRequest) return;
+  currentPage = data.page;
+  expectedStars = data.stars;
   terms.hidden = !data.termsUrl;
   if (data.termsUrl) terms.href = data.termsUrl;
   document.getElementById("support").textContent = data.support;
-  pay.disabled = !data.ready;
+  pay.disabled = paying || !data.ready;
   pay.textContent = data.ready
     ? `Оплатить ${data.stars} ⭐ · цена на сайте ${data.rubles.toLocaleString("ru-RU")} ₽`
     : "Оплата пока недоступна";
   form.elements.email.disabled = !data.emailReady;
   form.elements.email.closest("label").hidden = !data.emailReady;
   orders.replaceChildren();
+  orderPages.replaceChildren();
+  if (data.page > 0) orderPages.append(button("Новее", () => list(data.page - 1)));
+  if (data.hasMore) orderPages.append(button("Раньше", () => list(data.page + 1)));
   if (!data.orders.length) orders.textContent = "Покупок пока нет.";
   for (const order of data.orders) {
     const row = document.createElement("div");
@@ -91,11 +103,15 @@ async function refreshOrders() {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (paying) return;
+  paying = true;
   pay.disabled = true;
   status.textContent = "";
   try {
-    const { invoiceUrl } = await api("buy", { email: form.elements.email.value, accepted: form.elements.accepted.checked });
+    const { invoiceUrl } = await api("buy", { expectedStars, email: form.elements.email.value, accepted: form.elements.accepted.checked });
     webapp.openInvoice(invoiceUrl, async (result) => {
+      paying = false;
+      currentPage = 0;
       status.textContent = result === "paid" || result === "pending"
         ? "Проверяем оплату. Книга появится в списке покупок." : "Платёж не завершён.";
       await refreshOrders();
@@ -104,10 +120,11 @@ form.addEventListener("submit", async (event) => {
       }
     });
   } catch (error) {
-    pay.disabled = false;
+    paying = false;
+    await refreshOrders();
     status.textContent = error.message;
   }
 });
-refresh.addEventListener("click", refreshOrders);
+refresh.addEventListener("click", () => void refreshOrders());
 webapp?.ready();
 void refreshOrders();

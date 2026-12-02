@@ -2,7 +2,7 @@ import { runtime } from "../../../server/config.mjs";
 import { json } from "../../../server/http.mjs";
 import { sameOrigin, telegramIdentity } from "../../../server/security.mjs";
 import { createStarsInvoice, starsReady } from "../../../server/stars.mjs";
-import { starsFor, orderIdValid, validEmail } from "../../../server/store.mjs";
+import { StarsQuoteChanged, starsFor, orderIdValid, validEmail } from "../../../server/store.mjs";
 import { telegramClient } from "../../../server/telegram.mjs";
 
 let telegram: ReturnType<typeof telegramClient> | undefined;
@@ -16,10 +16,13 @@ export async function POST(request: Request) {
   const settings = store.settings();
 
   if (body.action === "list") {
+    const page = body.page ?? 0;
+    if (!Number.isSafeInteger(page) || page < 0 || page > 9999) return json({ message: "Страница покупок не найдена." }, 400);
+    const { orders, hasMore } = store.telegramOrderPage(user.id, page);
     return json({
       ready: starsReady(config, settings), rubles: settings.rubles, stars: starsFor(settings),
       termsUrl: settings.termsUrl, support: settings.support, emailReady: Boolean(config.smtpUrl && config.smtpFrom),
-      orders: store.recentForTelegram(user.id).map((order) => ({
+      page, hasMore, orders: orders.map((order) => ({
         id: order.id, status: order.status, amount: order.amount, currency: order.currency,
         date: order.created_at, hasEmail: Boolean(order.email), test: Boolean(order.test),
       })),
@@ -27,6 +30,9 @@ export async function POST(request: Request) {
   }
   if (body.action === "buy") {
     if (!starsReady(config, settings) || body.accepted !== true) return json({ message: "Ознакомьтесь с условиями покупки." }, 400);
+    if (!Number.isSafeInteger(body.expectedStars) || body.expectedStars !== starsFor(settings)) {
+      return json({ message: "Цена обновилась. Проверьте сумму и оформите заказ ещё раз." }, 409);
+    }
     if (!store.allow("stars-invoice:" + user.id, 8, 600_000)) return json({ message: "Попробуйте чуть позже." }, 429);
     const email = typeof body.email === "string" ? body.email.trim() : "";
     if (email && (!validEmail(email) || !config.smtpUrl || !config.smtpFrom)) {
@@ -34,10 +40,11 @@ export async function POST(request: Request) {
     }
     try {
       telegram ??= telegramClient(config);
-      const { invoice } = createStarsInvoice(store, config, user.id, email || null);
+      const { invoice } = createStarsInvoice(store, config, user.id, email || null, body.expectedStars);
       const invoiceUrl = await telegram.call("createInvoiceLink", invoice);
       return json({ invoiceUrl });
-    } catch {
+    } catch (error) {
+      if (error instanceof StarsQuoteChanged) return json({ message: error.message }, 409);
       return json({ message: "Сейчас Telegram не открыл оплату. Повторите попытку." }, 502);
     }
   }

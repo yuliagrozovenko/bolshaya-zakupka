@@ -26,7 +26,10 @@ jobs:
       - name: Start the VPS containers with fixtures
         run: |
           cp test/container.env .env
-          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml up -d --build app jobs
+          printf 'FIXTURE_USER=%s:%s\n' "$(id -u)" "$(id -g)" >> .env
+          node test/telegram-gateway.mjs certificates .test-certs
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml build app
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml up -d --no-build telegram-fixture app jobs
           docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml run --rm --no-deps caddy caddy adapt --adapter caddyfile --config /etc/caddy/Caddyfile > /dev/null
       - name: Verify the production app and the worker's shared volume
         run: |
@@ -42,8 +45,13 @@ jobs:
             assert(data.deliveries.some(job => job.channel === "email" && job.mode === "file" && job.state === "queued"));
             store.db.close();
           '
+      - name: Buy from the bot and Mini App, then recreate the store containers
+        run: |
+          node test/vps-telegram-smoke.mjs buy
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml up -d --no-build --force-recreate app jobs
+          node test/vps-telegram-smoke.mjs recover
       - name: Collect logs and stop test services
         if: always()
         run: |
-          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml logs app jobs || true
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml logs app jobs telegram-fixture || true
           docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml down --volumes

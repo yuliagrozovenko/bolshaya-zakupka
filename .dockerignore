@@ -2,6 +2,7 @@
 .next
 .openai
 .playwright-mcp
+.test-certs
 .wrangler
 data
 dist
