@@ -7,10 +7,14 @@ import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
 import { conversionFile, exportDates, marketingSettings, purchaseGoal } from "./marketing.mjs";
 import { parseSaleTerms, termsPublished } from "./terms.mjs";
 
-const date = (timestamp) => timestamp ? new Date(timestamp).toLocaleString("ru-RU") : "—";
-const statusNames = { pending: "Ожидает", paid: "Оплачен", refunded: "Возврат", review: "На проверку",
+const dates = new Intl.DateTimeFormat("ru-RU", {
+  dateStyle: "short", timeStyle: "short", timeZone: "Asia/Novosibirsk",
+});
+const date = (timestamp) => timestamp ? dates.format(timestamp) : "—";
+const statusNames = { pending: "Ожидает оплаты", paid: "Оплачен", refunded: "Возврат", review: "На проверку",
   queued: "В очереди", running: "Отправляется", sent: "Отправлено", failed: "Ошибка" };
 const state = (name) => statusNames[name] || name;
+const statusCell = (name) => ({ text: state(name), status: name });
 const providers = { yoomoney: "ЮMoney", yookassa: "ЮKassa", stars: "Telegram Stars" };
 const providerName = (name) => providers[name] || name;
 const eventNames = {
@@ -27,40 +31,74 @@ const eventNames = {
 };
 const hidden = (name, value) => `<input type="hidden" name="${name}" value="${esc(value)}">`;
 const action = (value) => hidden("action", value);
-const empty = "<p>Записей пока нет.</p>";
 const channelLabel = (channel) => channel === "email" ? "Email" : "Telegram";
 const price = (amount, currency) => currency === "RUB"
   ? `${(amount / 100).toLocaleString("ru-RU")} ₽`
   : `${amount.toLocaleString("ru-RU")} Stars`;
 const modeOptions = (active) => ["link", "file"].map((item) =>
   `<option value="${item}"${active === item ? " selected" : ""}>${item === "link" ? "Ссылка" : "PDF-файл"}</option>`).join("");
-const table = (key, labels, rows) => rows.length
-  ? `<div class="table-wrap" data-table="${key}" role="region" aria-labelledby="${key}-heading" tabindex="0">
-    <table><thead><tr>${labels.map((value) => `<th scope="col">${esc(value)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
-  : empty;
+const groups = [
+  ["Заказы и доставка", [["orders", "Заказы"], ["payments", "Платежи"], ["messages", "Чаты"], ["delivery", "Доставка"]]],
+  ["Магазин", [["config", "Продажа"], ["email", "Почта"], ["book-file", "Файл книги"],
+    ["terms", "Условия покупки"], ["marketing", "SEO и реклама"]]],
+];
+const navigation = () => `<nav class="admin-nav" aria-label="Разделы панели продавца">${groups.map(([label, links]) =>
+  `<div class="admin-nav-group"><p>${label}</p><ul>${links.map(([id, name]) =>
+    `<li><a href="#${id}">${name}</a></li>`).join("")}</ul></div>`).join("")}</nav>`;
+const brand = '<a class="admin-brand" href="/"><img src="/media/icon.png" width="24" height="24" alt="">Большая закупка</a>';
+const empty = (text) => `<p class="admin-empty">${text}</p>`;
+const pageNumber = (value) => Math.max(1, Math.min(20_000, Math.floor(Number(value)) || 1));
+const feedbackAt = (feedback, id) => feedback?.id === id
+  ? `<p class="admin-feedback" role="${feedback.error ? "alert" : "status"}" tabindex="-1">${esc(feedback.text)}</p>`
+  : "";
+
+function table(key, labels, rows, emptyText) {
+  if (!rows.length) return empty(emptyText);
+  return `<table class="admin-table" data-table="${key}" aria-labelledby="${key}-heading" role="table">
+    <thead role="rowgroup"><tr role="row">${labels.map((value, col) =>
+    `<th scope="col" role="columnheader" data-col="${col}">${esc(value)}</th>`).join("")}</tr></thead>
+    <tbody role="rowgroup">${rows.map((row) => `<tr role="row">${row.map((cell, col) => {
+    const status = cell?.status;
+    const value = cell?.text ?? cell;
+    return `<td role="cell" data-col="${col}"${status ? ` data-state="${esc(status)}"` : ""}>
+      <span class="admin-cell-label" aria-hidden="true">${esc(labels[col])}</span>
+      <span class="admin-cell-value">${esc(value === "" || value == null ? "—" : value)}</span></td>`;
+  }).join("")}</tr>`).join("")}</tbody></table>`;
+}
 
 function login(error = "", status = 200) {
-  return html(`<main class="panel"><h1>Панель продавца</h1>
-    ${error ? `<p role="alert">${esc(error)}</p>` : ""}
+  return html(`<main class="panel admin-login">${brand}<h1>Панель продавца</h1>
+    ${error ? `<p class="admin-feedback" role="alert">${esc(error)}</p>` : ""}
     <form method="post">${action("login")}<label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
       <button>Войти</button></form></main>`, status);
 }
 
-function renderOrder(order, settings) {
-  const chips = [order.email, order.telegram_id ? `Telegram ${order.telegram_id}` : ""].filter(Boolean).join(" · ");
+function renderOrder(order, settings, page, feedback) {
+  const contact = [order.email, order.telegram_id ? `Telegram ${order.telegram_id}` : ""].filter(Boolean).join(" · ");
   const campaign = order.campaigns && JSON.parse(order.campaigns);
   const source = campaign && [campaign.utm_source, campaign.utm_medium, campaign.utm_campaign].filter(Boolean).join(" / ");
-  const send = (channel) => `<form method="post" class="inline">${action("send")}${hidden("id", order.id)}${hidden("channel", channel)}
-    <label>${channelLabel(channel)}<select name="mode">${modeOptions(settings[channel === "email" ? "emailMode" : "telegramMode"])}</select></label>
-    <button class="secondary">Отправить</button></form>`;
-  return `<details class="record"><summary><strong>${esc(price(order.amount, order.currency))}</strong> · ${esc(state(order.status))}
-    ${order.test ? " · Тест" : ""} · ${esc(providerName(order.provider))}<small>${esc(date(order.created_at))} · ${esc(chips || "Без контакта")}</small></summary>
-    <div class="record-body"><p>Заказ <span class="mono">${esc(order.id)}</span></p><p>Версия PDF <span class="mono">${esc(order.file_id)}</span></p>
-    ${source ? `<p>Источник рекламы · ${esc(source)}</p>` : ""}
+  const id = "order-" + order.id;
+  const target = hidden("id", order.id) + hidden("page", page);
+  const send = (channel) => `<form method="post" class="admin-inline">${action("send")}${target}${hidden("channel", channel)}
+    <label>Формат для ${channelLabel(channel)}<select name="mode">${modeOptions(settings[channel === "email" ? "emailMode" : "telegramMode"])}</select></label>
+    <button class="secondary">Отправить книгу</button></form>`;
+  return `<details class="admin-record" id="${esc(id)}"${feedback?.id === id ? " open" : ""}>
+    <summary class="admin-order">
+      <span class="admin-order-contact"><strong>${esc(contact || "Без контакта")}</strong><small>${esc(date(order.created_at))}</small></span>
+      <span class="admin-order-state" data-state="${esc(order.status)}">${esc(state(order.status))}${order.test ? '<small>Тест</small>' : ""}</span>
+      <span class="admin-order-provider">${esc(providerName(order.provider))}</span>
+      <strong class="admin-amount">${esc(price(order.amount, order.currency))}</strong>
+      <span class="admin-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="admin-record-body">${feedbackAt(feedback, id)}
+    <dl class="admin-metadata">
+      <div><dt>Номер заказа</dt><dd class="admin-code">${esc(order.id)}</dd></div>
+      <div><dt>Версия PDF</dt><dd class="admin-code">${esc(order.file_id)}</dd></div>
+      ${source ? `<div><dt>Источник рекламы</dt><dd>${esc(source)}</dd></div>` : ""}
+    </dl>
     ${order.status === "paid" && order.email ? send("email") : ""}
     ${order.status === "paid" && order.telegram_id ? send("telegram") : ""}
-    <form method="post">${action("note")}${hidden("id", order.id)}<label>Заметка о проверке
+    <form method="post">${action("note")}${target}<label>Заметка о заказе
       <textarea name="note" rows="2" maxlength="2000">${esc(order.note)}</textarea></label><button class="secondary">Сохранить заметку</button>
     </form></div></details>`;
 }
@@ -71,40 +109,64 @@ function dashboard(store, config, page, feedback) {
   const stars = starsFor(settings);
   const active = settings.fileId ? store.file(settings.fileId) : undefined;
   const next = Object.values(data).some((items) => items.length === 50);
-  const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs ?? "—", proxy.failures]);
+  const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]);
   const mail = mailFormValues(config, settings);
   const marketing = settings.marketing || {};
   const saleTerms = settings.saleTerms || {};
   const exportDays = exportDates();
-  return html(`<main class="dashboard">
-    <header class="bar"><div><p class="caption">Большая закупка</p><h1>Панель продавца</h1></div>
-    <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
-    <nav><a href="#orders">Заказы</a><a href="#payments">Платежи</a><a href="#messages">Чаты</a>
-      <a href="#delivery">Доставка</a><a href="#config">Настройки</a><a href="#terms">Условия покупки</a><a href="#marketing">SEO и реклама</a></nav>
-    ${feedback ? `<p class="feedback" role="status">${esc(feedback)}</p>` : ""}
-    <section id="orders"><h2>Заказы</h2>${data.orders.length ? data.orders.map((order) => renderOrder(order, settings)).join("") : empty}</section>
-    <section id="payments"><h2 id="payments-heading">История платежей</h2>${table("payments", ["Дата", "Провайдер", "Сумма", "Статус", "Операция", "Заказ"],
-      data.payments.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), state(item.status), item.external_id, item.order_id]))}</section>
-    <section id="messages"><h2 id="messages-heading">История чатов</h2>${table("messages", ["Дата", "Telegram ID", "От кого", "Сообщение"],
-      data.chats.map((item) => [date(item.created_at), item.telegram_id, item.direction === "in" ? "Покупатель" : "Магазин", item.body]))}
-      ${data.chats.length ? `<form method="post">${action("reply")}<label>Telegram ID из истории<input name="chat" inputmode="numeric" required></label>
-        <label>Ответ<textarea name="text" rows="2" maxlength="2000" required></textarea></label><button>Отправить ответ</button></form>` : ""}
+  const nav = navigation();
+
+  return html(`<a class="admin-skip" href="#orders">К заказам</a>
+    <main class="dashboard">
+    <header class="admin-header"><div>${brand}<h1>Панель продавца</h1></div>
+      <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
+    <div class="admin-layout">
+    <aside class="admin-rail">${nav}</aside>
+    <details class="admin-menu"><summary>Разделы панели<span class="admin-chevron" aria-hidden="true"></span></summary>${nav}</details>
+    <div class="admin-content">
+    ${feedbackAt(feedback, "")}
+    <section id="orders" tabindex="-1">
+      <header class="admin-section-heading"><h2>Заказы</h2><p>Время по Новосибирску</p></header>
+      ${feedbackAt(feedback, "orders")}
+      ${data.orders.length ? `<div class="admin-records">
+        <div class="admin-order-labels" aria-hidden="true"><span>Покупатель и дата</span><span>Статус</span><span>Способ</span><span>Сумма</span></div>
+        ${data.orders.map((order) => renderOrder(order, settings, page, feedback)).join("")}</div>` : empty("Заказов пока нет")}
     </section>
-    <section id="delivery"><h2 id="delivery-heading">История доставки</h2>${table("delivery", ["Дата", "Куда", "Получатель", "Статус", "Попытки", "Ошибка"],
-      data.deliveries.map((item) => [date(item.created_at), channelLabel(item.channel), item.destination, state(item.state), item.attempts, item.error]))}</section>
-    <div class="bar">${page > 1 ? `<a href="?page=${page - 1}">Новее</a>` : "<span></span>"}
-      <span>Страница ${page}</span>${next ? `<a href="?page=${page + 1}">Старее</a>` : "<span></span>"}</div>
-    <section id="config"><h2>Настройки продажи и доставки</h2>
+    <section id="payments"><h2 id="payments-heading">История платежей</h2>
+      ${table("payments", ["Дата", "Способ", "Сумма", "Статус", "Операция", "Заказ"],
+        data.payments.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), statusCell(item.status), item.external_id, item.order_id]),
+        "Платежей пока нет")}
+    </section>
+    <section id="messages"><h2 id="messages-heading">История чатов</h2>
+      ${table("messages", ["Дата", "Telegram ID", "От кого", "Сообщение"],
+        data.chats.map((item) => [date(item.created_at), item.telegram_id, item.direction === "in" ? "Покупатель" : "Магазин", item.body]),
+        "Покупатели пока не писали")}
+      ${data.chats.length ? `<div class="admin-subsection" id="reply"><h3>Ответить покупателю</h3>${feedbackAt(feedback, "reply")}
+        <form method="post">${action("reply")}${hidden("page", page)}<label>Telegram ID покупателя
+          <input name="chat" inputmode="numeric" required><span class="field-hint">ID указан в истории чатов</span></label>
+          <label>Ответ<textarea name="text" rows="2" maxlength="2000" required></textarea></label>
+          <button>Отправить ответ</button></form></div>` : ""}
+    </section>
+    <section id="delivery"><h2 id="delivery-heading">История доставки</h2>${feedbackAt(feedback, "delivery")}
+      ${table("delivery", ["Дата", "Канал", "Получатель", "Статус", "Попытки", "Ошибка"],
+        data.deliveries.map((item) => [date(item.recorded_at), channelLabel(item.channel), item.destination, statusCell(item.state), item.attempts, item.error]),
+        "Отправок пока нет")}
+    </section>
+    ${page > 1 || next ? `<nav class="admin-pages" aria-label="Страницы истории">
+      ${page > 1 ? `<a href="?page=${page - 1}">Новее</a>` : ""}
+      <span>Страница ${page}</span>${next ? `<a href="?page=${page + 1}">Старее</a>` : ""}</nav>` : ""}
+    <section id="config"><h2>Настройки продажи и доставки</h2>${feedbackAt(feedback, "config")}
       <form method="post">${action("settings")}<div class="fields">
-      <label>Цена на сайте в рублях<input name="rubles" type="number" min="1" max="100000" required value="${settings.rubles}"></label>
-      <label>Цена одной Star в копейках<input name="starKopeks" type="number" min="0" max="100000" required value="${settings.starKopeks}"></label>
-      <label>Email по умолчанию<select name="emailMode">${modeOptions(settings.emailMode)}</select></label>
-      <label>Telegram по умолчанию<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
-      <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
-      <label>Внешняя ссылка на условия (если есть)<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
-      </div><p>${stars ? `Цена книги в Telegram — ${price(stars, "XTR")}.` : "Цена книги в Telegram ещё не задана."}</p><button>Сохранить настройки</button></form>
-      <h3 id="email">Почта для отправки книги</h3>
-      <p>${mailOptions(config, settings) ? `Адрес отправителя: ${esc(mail.from)}` : "Доставка по email выключена."}</p>
+        <label>Цена на сайте, ₽<input name="rubles" type="number" min="1" max="100000" required value="${settings.rubles}"></label>
+        <label>Стоимость одной Star, коп.<input name="starKopeks" type="number" min="0" max="100000" required value="${settings.starKopeks}"></label>
+        <label>Формат отправки на email<select name="emailMode">${modeOptions(settings.emailMode)}</select></label>
+        <label>Формат отправки в Telegram<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
+        <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
+        <label>Внешняя ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
+      </div><p class="field-hint">${stars ? `Цена книги в Telegram · ${price(stars, "XTR")}` : "Цена книги в Telegram ещё не задана"}</p><button>Сохранить настройки</button></form>
+      <div class="admin-subsection" id="email"><h3>Почта для отправки книги</h3>
+      ${feedbackAt(feedback, "email")}
+      <p class="field-hint">${mailOptions(config, settings) ? `Адрес отправителя · ${esc(mail.from)}` : "Доставка на email выключена"}</p>
       <form method="post">${action("mail")}
         <label class="inline"><input name="smtpEnabled" type="checkbox" value="1"${mail.enabled ? " checked" : ""}> Включить отправку по email</label>
         <div class="fields">
@@ -113,55 +175,62 @@ function dashboard(store, config, page, feedback) {
           <label>Шифрование<select name="smtpTls"><option value="tls"${mail.tls === "tls" ? " selected" : ""}>TLS</option><option value="starttls"${mail.tls === "starttls" ? " selected" : ""}>STARTTLS</option></select></label>
           <label>Логин<input name="smtpUser" value="${esc(mail.user)}" autocomplete="off" maxlength="254"></label>
           <label>Пароль приложения<input name="smtpPassword" type="password" autocomplete="new-password" maxlength="512">
-            ${mail.hasPassword ? '<span class="field-hint">Оставьте пустым, чтобы сохранить пароль.</span>' : ""}</label>
+            ${mail.hasPassword ? '<span class="field-hint">Пустое поле сохраняет текущий пароль</span>' : ""}</label>
           <label>Адрес отправителя<input name="smtpFrom" type="email" value="${esc(mail.from)}" maxlength="254"></label>
         </div>
         <label>Тема письма покупателю<input name="emailSubject" value="${esc(mail.subject)}" maxlength="150"></label>
         <label>Текст письма после оплаты<textarea name="emailBody" rows="5" maxlength="4000">${esc(mail.body)}</textarea></label>
-        <p class="field-hint">На месте {link} появится защищённая ссылка на заказ.</p>
+        <p class="field-hint">Вставьте <code>{link}</code> туда, где должна быть ссылка на заказ</p>
         <button>Сохранить настройки почты</button>
-      </form>
-      <h3>Файл для новых заказов</h3><p>${active ? esc(active.name) + " · " + esc(date(active.created_at)) : "Файл ещё не загружен."}</p>
+      </form></div>
+      <div class="admin-subsection" id="book-file"><h3>Файл для новых заказов</h3>${feedbackAt(feedback, "book-file")}
+      ${active ? `<figure class="admin-book">
+        <img src="/media/cover.webp" width="72" height="102" alt="Обложка «Большая закупка»" loading="lazy">
+        <figcaption><strong>${esc(active.name)}</strong><small>Загружен ${esc(date(active.created_at))}</small></figcaption>
+      </figure>` : empty("Файл ещё не загружен")}
       <form method="post" enctype="multipart/form-data">${action("upload")}
-        <label>Загрузить PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
-        <button>Заменить файл</button></form>
-      <h3 id="proxy-heading">Прокси Telegram</h3>${table("proxy", ["Маршрут", "Задержка, мс", "Ошибок подряд"], proxyRows)}
-      <h3 id="audit-heading">Журнал событий</h3>${table("audit", ["Дата", "Действие", "Объект"],
-        data.audit.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]))}
+        <label>PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
+        <button>${active ? "Заменить файл" : "Загрузить файл"}</button></form></div>
+      <div class="admin-subsection"><h3 id="proxy-heading">Прокси Telegram</h3>
+      ${table("proxy", ["Маршрут", "Задержка, мс", "Сбоев подряд"], proxyRows, "Данных о прокси пока нет")}</div>
+      <div class="admin-subsection"><h3 id="audit-heading">Журнал событий</h3>
+      ${table("audit", ["Дата", "Действие", "Объект"],
+        data.audit.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]), "Событий пока нет")}</div>
     </section>
-    <section id="terms"><h2>Условия покупки книги</h2>
+    <section id="terms"><h2>Условия покупки книги</h2>${feedbackAt(feedback, "terms")}
       <p>${termsPublished(config, settings) ? '<a href="/terms">Открыть опубликованные условия</a>' : '<a href="/admin/terms">Открыть черновик условий</a>'}</p>
       <form method="post">${action("sale-terms")}<div class="fields">
         <label>ФИО продавца для публикации<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}"></label>
         <label>ИНН для публикации<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}"></label>
         <label>Контакт продавца<input name="sellerContact" maxlength="200" value="${esc(saleTerms.contact)}" placeholder="@пользователь или email"></label>
       </div>
-        <p class="field-hint">Если оставить контакт пустым, используем контакт поддержки из настроек или Telegram-бота магазина.</p>
-        <label class="inline"><input name="publishTerms" type="checkbox" value="1"${saleTerms.enabled ? " checked" : ""}> Опубликовать условия на сайте и подключить ссылку в Telegram</label>
+        <p class="field-hint">Если поле пустое, в условиях появится контакт из настроек или ссылка на бота магазина</p>
+        <label class="inline"><input name="publishTerms" type="checkbox" value="1"${saleTerms.enabled ? " checked" : ""}> Опубликовать условия на сайте и в Telegram</label>
         <button>Сохранить условия</button>
       </form>
     </section>
-    <section id="marketing"><h2>SEO и реклама</h2>
+    <section id="marketing"><h2>SEO и реклама</h2>${feedbackAt(feedback, "marketing")}
       <form method="post">${action("marketing")}<div class="fields">
         <label>Номер счётчика Яндекс Метрики<input name="counter" inputmode="numeric" pattern="[1-9][0-9]{0,14}" maxlength="15" value="${esc(marketing.counter)}"></label>
         <label>Код подтверждения Яндекс Вебмастера<input name="yandex" maxlength="160" value="${esc(marketing.yandex)}"></label>
         <label>Код подтверждения Google Search Console<input name="google" maxlength="160" value="${esc(marketing.google)}"></label>
         <label>Ссылка на политику конфиденциальности<input name="policyUrl" type="url" maxlength="400" value="${esc(marketing.policyUrl)}"></label>
       </div><button>Сохранить SEO и рекламу</button></form>
-      <p>Карта сайта · <a href="/sitemap.xml">sitemap.xml</a>. Цель в Метрике · <code>${purchaseGoal}</code>.</p>
-      ${marketing.counter ? `<form method="post" class="inline">${action("conversions")}
+      <p class="admin-links"><a href="/sitemap.xml">Карта сайта</a><span>Цель в Метрике · <code>${purchaseGoal}</code></span></p>
+      ${marketing.counter ? `<form method="post" class="admin-inline">${action("conversions")}
         <label>Дата оплаты по Новосибирску<input name="day" type="date" min="${exportDays.first}" max="${exportDays.last}" value="${exportDays.yesterday}" required></label>
-        <button class="secondary">Скачать оплаченные конверсии CSV</button></form>` : "<p>Укажите номер счётчика, чтобы включить настройки аналитики на лендинге и выгрузку конверсий.</p>"}
+        <button class="secondary">Скачать покупки в CSV</button></form>` : '<p class="field-hint">Укажите номер счётчика, чтобы включить аналитику и выгрузку покупок</p>'}
     </section>
-  </main>`);
+    </div></div>
+    </main><script src="/admin-navigation.js" defer></script>`);
 }
 
 const messages = {
-  saved: "Сохранено.",
-  queued: "Поставлено в очередь.",
-  invalid: "Проверьте значения и доступ к заказу.",
+  saved: "Сохранено",
+  queued: "Отправка поставлена в очередь",
+  invalid: "Проверьте введённые данные",
   "terms-invalid": "Проверьте ФИО продавца и контакт. Если указываете ИНН, введите 12 цифр.",
-  upload: "Выберите PDF-файл размером до 20 МБ.",
+  upload: "Выберите PDF-файл размером до 20 МБ",
 };
 
 export function adminGet(request) {
@@ -169,8 +238,12 @@ export function adminGet(request) {
   if (!adminReady(config)) return new Response(null, { status: 404, headers: privateHeaders });
   if (!authorized(request, config)) return login();
   const params = new URL(request.url).searchParams;
-  const page = Math.max(1, Math.min(20_000, Math.floor(Number(params.get("page"))) || 1));
-  return dashboard(store, config, page, messages[params.get("result")]);
+  const page = pageNumber(params.get("page"));
+  const result = params.get("result");
+  const feedback = Object.hasOwn(messages, result) ? {
+    id: params.get("section") || "", text: messages[result], error: result !== "saved" && result !== "queued",
+  } : undefined;
+  return dashboard(store, config, page, feedback);
 }
 
 export async function adminPost(request) {
@@ -192,7 +265,14 @@ export async function adminPost(request) {
     if (verb !== "login" || !equal(form.get("password"), config.adminPassword)) return login("Пароль не подошёл.", 401);
     return redirect("/admin", { "Set-Cookie": sessionCookie(config) });
   }
-  const back = (result, section = "") => redirect(`/admin?result=${result}${section}`);
+  const back = (result, section = "") => {
+    const page = pageNumber(form.get("page"));
+    const params = new URLSearchParams();
+    if (page > 1) params.set("page", String(page));
+    if (section) params.set("section", section.slice(1));
+    params.set("result", result);
+    return redirect(`/admin?${params}${section}`);
+  };
   const id = form.get("id");
   try {
     if (verb === "logout") return redirect("/admin", {
@@ -229,13 +309,13 @@ export async function adminPost(request) {
     }
     if (verb === "upload") {
       const file = form.get("pdf");
-      if (!(file instanceof File) || file.size > maxPdfBytes || file.size < 5) return back("upload", "#config");
+      if (!(file instanceof File) || file.size > maxPdfBytes || file.size < 5) return back("upload", "#book-file");
       await uploadPdf(store, file.name, Buffer.from(await file.arrayBuffer()));
-      return back("saved", "#config");
+      return back("saved", "#book-file");
     }
-    if (verb === "note" && orderIdValid(id) && store.noteOrder(id, form.get("note"))) return back("saved", "#orders");
+    if (verb === "note" && orderIdValid(id) && store.noteOrder(id, form.get("note"))) return back("saved", `#order-${id}`);
     if (verb === "send" && orderIdValid(id) && store.sendManually(id, form.get("channel"), form.get("mode"))) {
-      return back("queued", "#delivery");
+      return back("queued", `#order-${id}`);
     }
     if (verb === "reply") {
       const chat = form.get("chat");
@@ -243,12 +323,14 @@ export async function adminPost(request) {
       if (validTelegramId(chat) && text.length > 0 && text.length <= 2000 && store.hasChat(chat)) {
         store.enqueue({ channel: "telegram", destination: chat, kind: "message", body: JSON.stringify({ text }) });
         store.audit("admin_reply", chat);
-        return back("queued", "#messages");
+        return back("queued", "#reply");
       }
+      return back("invalid", "#reply");
     }
+    if (verb === "note" || verb === "send") return back("invalid", "#orders");
   } catch {
-    const section = verb === "marketing" || verb === "conversions" ? "#marketing"
-      : verb === "upload" ? "#config" : verb === "sale-terms" ? "#terms" : "";
+    const section = { marketing: "#marketing", conversions: "#marketing", upload: "#book-file",
+      "sale-terms": "#terms", settings: "#config", reply: "#reply", note: "#orders", send: "#orders" }[verb];
     return back(verb === "upload" ? "upload" : verb === "sale-terms" ? "terms-invalid" : "invalid", section);
   }
   return back("invalid");
