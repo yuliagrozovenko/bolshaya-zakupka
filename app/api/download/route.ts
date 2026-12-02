@@ -8,7 +8,6 @@ export async function GET(request: Request) {
   const token = new URL(request.url).searchParams.get("order");
   const order = store.byToken(token, "buyer") ?? store.byToken(token, "download");
   if (order?.provider === "yookassa" && order.status === "paid") {
-    if (!config.yooKassaKey || !config.yooKassaShopId) return new Response("Проверка оплаты недоступна", { status: 503, headers: privateHeaders });
     try { await syncKassa(store, config, order); }
     catch { return new Response("Проверка оплаты недоступна", { status: 503, headers: privateHeaders }); }
   }

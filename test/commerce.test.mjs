@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { createStore, starsFor } from "../server/store.mjs";
 import { uploadPdf, downloadResponse } from "../server/files.mjs";
 import { moneyNotice, moneyFormFields, syncKassa } from "../server/payments.mjs";
+import { paymentConfig, savePaymentSettings } from "../server/payment-settings.mjs";
 import { authorized, sessionCookie, telegramIdentity } from "../server/security.mjs";
 import { telegramClient } from "../server/telegram.mjs";
 import { handleTelegramBatch, handleTelegramUpdate } from "../server/bot.mjs";
@@ -40,6 +41,32 @@ function yoomoneyProof(fields) {
   const content = Object.keys(values).sort().map((key) => key + "=" + encodeURIComponent(values[key])).join("&");
   return content + "&sign=" + createHmac("sha256", "demo").update(content).digest("hex");
 }
+
+test("ЮKassa keeps the account that created a payment when the active provider changes", async (t) => {
+  const { store } = await fixture(t);
+  const base = { ...config, adminSessionSecret: "configured-fixture-session-secret-for-payment-settings",
+    yooKassaShopId: "812345", yooKassaMode: "test", yooKassaKey: "test_legacy" };
+  const first = store.createOrder({ provider: "yookassa", test: true }).order;
+  const kassa = (values) => new URLSearchParams({ kassaEnabled: "1", shopId: "812346", kassaKey: "test_second",
+    kassaMode: "test", receiptMode: "", receiptVat: "1", receiptSubject: "intellectual_activity", ...values });
+  savePaymentSettings(kassa({ revision: "" }), "ЮKassa", base, store);
+  const active = paymentConfig(base, store);
+  const second = store.createOrder({ provider: "yookassa", test: true, paymentProfileId: active.paymentProfileId }).order;
+  assert.throws(() => savePaymentSettings(kassa({ revision: active.paymentProfileId, kassaKey: "", kassaMode: "live" }),
+    "ЮKassa", base, store), { code: "kassa-required" });
+  savePaymentSettings(kassa({ revision: active.paymentProfileId, kassaEnabled: "", kassaKey: "" }), "ЮKassa", base, store);
+  assert.equal(paymentConfig(base, store).yooKassaEnabled, false);
+  assert(!store.paymentProfile().payload.includes("test_second"));
+  for (const [purchase, credentials] of [[first, "812345:test_legacy"], [second, "812346:test_second"]]) {
+    store.storeRemoteId(purchase.id, purchase.id);
+    await syncKassa(store, base, store.order(purchase.id), async (_url, init) => {
+      assert.equal(init.headers.Authorization, "Basic " + Buffer.from(credentials).toString("base64"));
+      return Response.json({ id: purchase.id, metadata: { order: purchase.id }, test: true,
+        paid: true, status: "succeeded", amount: { value: "1000.00", currency: "RUB" } });
+    });
+    assert.equal(store.order(purchase.id).status, "paid");
+  }
+});
 
 test("advertising CSV reports only settled, attributed web purchases", async (t) => {
   const { store } = await fixture(t);

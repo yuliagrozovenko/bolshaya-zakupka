@@ -1,11 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { runtime } from "./config.mjs";
 import { maxPdfBytes, uploadPdf } from "./files.mjs";
 import { esc, html, redirect } from "./http.mjs";
 import { adminReady, authorized, equal, privateHeaders, sameOrigin, secure, sessionCookie } from "./security.mjs";
-import { orderIdValid, starsFor, validTelegramId } from "./store.mjs";
+import { orderIdValid, validTelegramId } from "./store.mjs";
 import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
 import { conversionFile, exportDates, marketingSettings, purchaseGoal } from "./marketing.mjs";
 import { parseSaleTerms, termsPublished } from "./terms.mjs";
+import { paymentForms } from "./admin-payments.mjs";
+import { renderSupport, supportUrl } from "./admin-support.mjs";
+import { PaymentSettingsError, savePaymentSettings } from "./payment-settings.mjs";
 
 const dates = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "short", timeStyle: "short", timeZone: "Asia/Novosibirsk",
@@ -22,6 +26,7 @@ const eventNames = {
   email_settings_updated: "Настройки почты обновлены",
   marketing_settings_updated: "Настройки SEO и рекламы обновлены",
   sale_terms_saved: "Условия покупки обновлены",
+  payment_settings_updated: "Платёжные реквизиты обновлены",
   file_replaced: "PDF заменён",
   telegram_terms_accepted: "Условия покупки приняты в Telegram",
   payment_refunded: "Возврат платежа",
@@ -38,8 +43,8 @@ const price = (amount, currency) => currency === "RUB"
 const modeOptions = (active) => ["link", "file"].map((item) =>
   `<option value="${item}"${active === item ? " selected" : ""}>${item === "link" ? "Ссылка" : "PDF-файл"}</option>`).join("");
 const groups = [
-  ["Заказы и доставка", [["orders", "Заказы"], ["payments", "Платежи"], ["messages", "Чаты"], ["delivery", "Доставка"]]],
-  ["Магазин", [["config", "Продажа"], ["email", "Почта"], ["book-file", "Файл книги"],
+  ["Заказы и доставка", [["orders", "Заказы"], ["payments", "Платежи"], ["messages", "Поддержка"], ["delivery", "Доставка"]]],
+  ["Магазин", [["billing", "Настройки оплаты"], ["config", "Доставка и контакты"], ["email", "Почта"], ["book-file", "Файл книги"],
     ["terms", "Условия покупки"], ["marketing", "SEO и реклама"]]],
 ];
 const navigation = () => `<nav class="admin-nav" aria-label="Разделы панели продавца">${groups.map(([label, links]) =>
@@ -96,6 +101,7 @@ function renderOrder(order, settings, page, feedback) {
       <div><dt>Версия PDF</dt><dd class="admin-code">${esc(order.file_id)}</dd></div>
       ${source ? `<div><dt>Источник рекламы</dt><dd>${esc(source)}</dd></div>` : ""}
     </dl>
+    ${order.telegram_id ? `<p><a href="${esc(supportUrl(order.telegram_id, page))}">Открыть чат покупателя</a></p>` : ""}
     ${order.status === "paid" && order.email ? send("email") : ""}
     ${order.status === "paid" && order.telegram_id ? send("telegram") : ""}
     <form method="post">${action("note")}${target}<label>Заметка о заказе
@@ -103,10 +109,9 @@ function renderOrder(order, settings, page, feedback) {
     </form></div></details>`;
 }
 
-function dashboard(store, config, page, feedback) {
+function dashboard(store, config, page, feedback, params) {
   const data = store.snapshot((page - 1) * 50);
   const settings = store.settings();
-  const stars = starsFor(settings);
   const active = settings.fileId ? store.file(settings.fileId) : undefined;
   const next = Object.values(data).some((items) => items.length === 50);
   const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]);
@@ -137,16 +142,8 @@ function dashboard(store, config, page, feedback) {
         data.payments.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), statusCell(item.status), item.external_id, item.order_id]),
         "Платежей пока нет")}
     </section>
-    <section id="messages"><h2 id="messages-heading">История чатов</h2>
-      ${table("messages", ["Дата", "Telegram ID", "От кого", "Сообщение"],
-        data.chats.map((item) => [date(item.created_at), item.telegram_id, item.direction === "in" ? "Покупатель" : "Магазин", item.body]),
-        "Покупатели пока не писали")}
-      ${data.chats.length ? `<div class="admin-subsection" id="reply"><h3>Ответить покупателю</h3>${feedbackAt(feedback, "reply")}
-        <form method="post">${action("reply")}${hidden("page", page)}<label>Telegram ID покупателя
-          <input name="chat" inputmode="numeric" required><span class="field-hint">ID указан в истории чатов</span></label>
-          <label>Ответ<textarea name="text" rows="2" maxlength="2000" required></textarea></label>
-          <button>Отправить ответ</button></form></div>` : ""}
-    </section>
+    ${renderSupport(store, config, { page, inboxPage: pageNumber(params.get("inboxPage")), threadPage: pageNumber(params.get("threadPage")),
+      selectedChat: params.get("chat"), date, feedback: (id) => feedbackAt(feedback, id) })}
     <section id="delivery"><h2 id="delivery-heading">История доставки</h2>${feedbackAt(feedback, "delivery")}
       ${table("delivery", ["Дата", "Канал", "Получатель", "Статус", "Попытки", "Ошибка"],
         data.deliveries.map((item) => [date(item.recorded_at), channelLabel(item.channel), item.destination, statusCell(item.state), item.attempts, item.error]),
@@ -155,15 +152,14 @@ function dashboard(store, config, page, feedback) {
     ${page > 1 || next ? `<nav class="admin-pages" aria-label="Страницы истории">
       ${page > 1 ? `<a href="?page=${page - 1}">Новее</a>` : ""}
       <span>Страница ${page}</span>${next ? `<a href="?page=${page + 1}">Старее</a>` : ""}</nav>` : ""}
-    <section id="config"><h2>Настройки продажи и доставки</h2>${feedbackAt(feedback, "config")}
+    ${paymentForms(config, store, settings, (id) => feedbackAt(feedback, id))}
+    <section id="config"><h2>Доставка и контакты</h2>${feedbackAt(feedback, "config")}
       <form method="post">${action("settings")}<div class="fields">
-        <label>Цена на сайте, ₽<input name="rubles" type="number" min="1" max="100000" required value="${settings.rubles}"></label>
-        <label>Стоимость одной Star, коп.<input name="starKopeks" type="number" min="0" max="100000" required value="${settings.starKopeks}"></label>
         <label>Формат отправки на email<select name="emailMode">${modeOptions(settings.emailMode)}</select></label>
         <label>Формат отправки в Telegram<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
         <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
         <label>Внешняя ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
-      </div><p class="field-hint">${stars ? `Цена книги в Telegram · ${price(stars, "XTR")}` : "Цена книги в Telegram ещё не задана"}</p><button>Сохранить настройки</button></form>
+      </div><button>Сохранить доставку и контакты</button></form>
       <div class="admin-subsection" id="email"><h3>Почта для отправки книги</h3>
       ${feedbackAt(feedback, "email")}
       <p class="field-hint">${mailOptions(config, settings) ? `Адрес отправителя · ${esc(mail.from)}` : "Доставка на email выключена"}</p>
@@ -200,8 +196,8 @@ function dashboard(store, config, page, feedback) {
     <section id="terms"><h2>Условия покупки книги</h2>${feedbackAt(feedback, "terms")}
       <p>${termsPublished(config, settings) ? '<a href="/terms">Открыть опубликованные условия</a>' : '<a href="/admin/terms">Открыть черновик условий</a>'}</p>
       <form method="post">${action("sale-terms")}<div class="fields">
-        <label>ФИО продавца для публикации<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}"></label>
-        <label>ИНН для публикации<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}"></label>
+        <label>ФИО продавца<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}" aria-describedby="seller-public"><span class="field-hint" id="seller-public">Будет видно покупателям в условиях покупки</span></label>
+        <label>ИНН продавца (необязательно)<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}"></label>
         <label>Контакт продавца<input name="sellerContact" maxlength="200" value="${esc(saleTerms.contact)}" placeholder="@пользователь или email"></label>
       </div>
         <p class="field-hint">Если поле пустое, в условиях появится контакт из настроек или ссылка на бота магазина</p>
@@ -231,6 +227,14 @@ const messages = {
   invalid: "Проверьте введённые данные",
   "terms-invalid": "Проверьте ФИО продавца и контакт. Если указываете ИНН, введите 12 цифр.",
   upload: "Выберите PDF-файл размером до 20 МБ",
+  "money-invalid": "Проверьте номер кошелька и секрет HTTP-уведомлений.",
+  "money-required": "Чтобы включить ЮMoney, укажите номер кошелька и секрет HTTP-уведомлений.",
+  "kassa-invalid": "Проверьте идентификатор магазина, ключ API и параметры чека.",
+  "kassa-required": "Чтобы включить ЮKassa, укажите идентификатор магазина и ключ API для выбранного режима.",
+  "kassa-mode": "Проверьте, что ключ соответствует режиму. Для боевого режима выберите, кто выдаёт чек.",
+  "payment-conflict": "Настройки уже изменились. Проверьте текущие значения и сохраните ещё раз.",
+  "reply-invalid": "Введите сообщение длиной от 1 до 2 000 символов.",
+  "reply-queued": "Ответ в очереди. Нажмите «Обновить», чтобы проверить отправку.",
 };
 
 export function adminGet(request) {
@@ -241,9 +245,9 @@ export function adminGet(request) {
   const page = pageNumber(params.get("page"));
   const result = params.get("result");
   const feedback = Object.hasOwn(messages, result) ? {
-    id: params.get("section") || "", text: messages[result], error: result !== "saved" && result !== "queued",
+    id: params.get("section") || "", text: messages[result], error: !["saved", "queued", "reply-queued"].includes(result),
   } : undefined;
-  return dashboard(store, config, page, feedback);
+  return dashboard(store, config, page, feedback, params);
 }
 
 export async function adminPost(request) {
@@ -269,6 +273,11 @@ export async function adminPost(request) {
     const page = pageNumber(form.get("page"));
     const params = new URLSearchParams();
     if (page > 1) params.set("page", String(page));
+    if (section === "#reply") {
+      if (validTelegramId(form.get("chat"))) params.set("chat", form.get("chat"));
+      const inboxPage = pageNumber(form.get("inboxPage"));
+      if (inboxPage > 1) params.set("inboxPage", String(inboxPage));
+    }
     if (section) params.set("section", section.slice(1));
     params.set("result", result);
     return redirect(`/admin?${params}${section}`);
@@ -302,10 +311,30 @@ export async function adminPost(request) {
         "Content-Disposition": `attachment; filename="metrika-${date}.csv"` } });
     }
     if (verb === "settings") {
-      store.updateSettings({ rubles: Number(form.get("rubles")), starKopeks: Number(form.get("starKopeks")),
+      store.updateSettings({ ...(form.has("rubles") ? { rubles: Number(form.get("rubles")) } : {}),
+        ...(form.has("starKopeks") ? { starKopeks: Number(form.get("starKopeks")) } : {}),
         support: String(form.get("support") || "").trim(), termsUrl: String(form.get("termsUrl") || "").trim(),
         emailMode: form.get("emailMode"), telegramMode: form.get("telegramMode") });
       return back("saved", "#config");
+    }
+    if (verb === "payment-price") {
+      store.updateSettings({ rubles: Number(form.get("rubles")) });
+      return back("saved", "#billing");
+    }
+    if (verb === "payment-stars") {
+      if (!form.get("starKopeks")) return back("invalid", "#stars");
+      store.updateSettings({ starKopeks: Number(form.get("starKopeks")), telegramPayments: form.get("starsEnabled") === "1" });
+      return back("saved", "#stars");
+    }
+    if (verb === "payment-yoomoney" || verb === "payment-yookassa") {
+      const money = verb === "payment-yoomoney";
+      const section = money ? "#yoomoney" : "#yookassa";
+      try {
+        savePaymentSettings(form, money ? "ЮMoney" : "ЮKassa", config, store);
+        return back("saved", section);
+      } catch (error) {
+        return back(error instanceof PaymentSettingsError ? error.code : "invalid", section);
+      }
     }
     if (verb === "upload") {
       const file = form.get("pdf");
@@ -320,17 +349,14 @@ export async function adminPost(request) {
     if (verb === "reply") {
       const chat = form.get("chat");
       const text = String(form.get("text") || "").trim();
-      if (validTelegramId(chat) && text.length > 0 && text.length <= 2000 && store.hasChat(chat)) {
-        store.enqueue({ channel: "telegram", destination: chat, kind: "message", body: JSON.stringify({ text }) });
-        store.audit("admin_reply", chat);
-        return back("queued", "#reply");
-      }
-      return back("invalid", "#reply");
+      return back(config.telegramToken && store.queueSupportReply(chat, text, form.get("requestId") || randomUUID())
+        ? "reply-queued" : "reply-invalid", "#reply");
     }
     if (verb === "note" || verb === "send") return back("invalid", "#orders");
   } catch {
     const section = { marketing: "#marketing", conversions: "#marketing", upload: "#book-file",
-      "sale-terms": "#terms", settings: "#config", reply: "#reply", note: "#orders", send: "#orders" }[verb];
+      "sale-terms": "#terms", settings: "#config", "payment-price": "#billing", "payment-stars": "#stars",
+      reply: "#reply", note: "#orders", send: "#orders" }[verb];
     return back(verb === "upload" ? "upload" : verb === "sale-terms" ? "terms-invalid" : "invalid", section);
   }
   return back("invalid");

@@ -3,6 +3,7 @@ import Script from "next/script";
 import { runtime } from "../server/config.mjs";
 import { mailOptions } from "../server/mail.mjs";
 import { webMethods } from "../server/payments.mjs";
+import { paymentConfig } from "../server/payment-settings.mjs";
 import { termsLink } from "../server/terms.mjs";
 import { menu } from "./menu";
 
@@ -33,16 +34,17 @@ export function generateMetadata(): Metadata {
 export default async function Home() {
   const { config, store } = runtime();
   const settings = store.settings();
-  const methods = webMethods(config, settings);
+  const payment = paymentConfig(config, store);
+  const methods = webMethods(payment, settings);
   const defaultMethod = methods.find((method) => method.name === "wallet_card")?.name ?? methods[0]?.name;
   const mailReady = Boolean(mailOptions(config, settings));
-  const receiptEmail = config.receiptMode === "yookassa" && methods.some((method) => method.name === "card");
+  const receiptEmail = payment.receiptMode === "yookassa" && methods.some((method) => method.name === "card");
   const price = new Intl.NumberFormat("ru-RU").format(settings.rubles) + "\u00a0₽";
   const tracking = settings.marketing?.counter;
   const privacy = settings.marketing?.policyUrl;
   const terms = termsLink(config, settings);
   const bot = config.telegramUsername;
-  const supportLink = bot && /^[a-z\d_]{5,32}$/i.test(bot) ? `https://t.me/${bot}` : undefined;
+  const supportLink = bot && /^[a-z\d_]{5,32}$/i.test(bot) ? `https://t.me/${bot}?start=support` : undefined;
   const url = new URL("/", config.origin).href;
   const product = {
     "@context": "https://schema.org",

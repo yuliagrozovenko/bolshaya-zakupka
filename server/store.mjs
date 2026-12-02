@@ -8,6 +8,7 @@ const tokenPattern = /^[A-Za-z0-9_-]{32}$/;
 const defaults = {
   rubles: 1000,
   starKopeks: 0,
+  telegramPayments: true,
   emailMode: "link",
   telegramMode: "file",
   support: "",
@@ -29,6 +30,13 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_telegram ON orders(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_email ON orders(email, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS orders_payment ON orders(provider, remote_id) WHERE remote_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS payment_profiles (
+  id INTEGER PRIMARY KEY, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS order_payment_profile (
+  order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  profile_id INTEGER NOT NULL REFERENCES payment_profiles(id)
+);
 CREATE TABLE IF NOT EXISTS order_attribution (
   order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
   counter TEXT NOT NULL, client_id TEXT NOT NULL, yclid TEXT NOT NULL, campaigns TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -55,6 +63,8 @@ CREATE TABLE IF NOT EXISTS chats (
   body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(telegram_id, message_id, direction)
 );
 CREATE INDEX IF NOT EXISTS chats_recent ON chats(created_at DESC);
+CREATE INDEX IF NOT EXISTS chats_thread ON chats(telegram_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS outbox_support ON outbox(destination, created_at) WHERE kind = 'support';
 CREATE TABLE IF NOT EXISTS telegram_email_drafts (
   telegram_id TEXT PRIMARY KEY, id TEXT NOT NULL, stars INTEGER NOT NULL, expires_at INTEGER NOT NULL
 );
@@ -142,11 +152,29 @@ export function createStore(directory) {
     });
   }
 
+  /** @param {string|null} [orderId] */
+  const paymentProfile = (orderId = null) => get(`SELECT id, payload FROM payment_profiles WHERE id =
+    CASE WHEN ? IS NULL THEN (SELECT value FROM settings WHERE key = 'paymentProfileId')
+    ELSE COALESCE((SELECT profile_id FROM order_payment_profile WHERE order_id = ?),
+      (SELECT value FROM settings WHERE key = 'legacyPaymentProfileId')) END`, orderId, orderId);
+
+  function savePaymentProfile(payload, legacy, expectedId, provider) {
+    return transaction(() => {
+      if ((paymentProfile()?.id ?? null) !== expectedId) return false;
+      const add = (value) => Number(run("INSERT INTO payment_profiles (payload) VALUES (?)", value).lastInsertRowid);
+      if (expectedId === null) writeSetting("legacyPaymentProfileId", add(legacy));
+      writeSetting("paymentProfileId", add(payload));
+      audit("payment_settings_updated", provider);
+      return true;
+    });
+  }
+
   function updateSettings(input) {
     const saved = {};
     for (const [key, value] of Object.entries(input)) {
       if (key === "rubles" && Number.isSafeInteger(value) && value >= 1 && value <= 100_000) saved[key] = value;
       else if (key === "starKopeks" && Number.isSafeInteger(value) && value >= 0 && value <= 100_000) saved[key] = value;
+      else if (key === "telegramPayments" && typeof value === "boolean") saved[key] = value;
       else if ((key === "emailMode" || key === "telegramMode") && ["file", "link"].includes(value)) saved[key] = value;
       else if (key === "support" && typeof value === "string" && value.length <= 200) saved[key] = value;
       else if (key === "termsUrl" && typeof value === "string" && value.length <= 400
@@ -193,6 +221,7 @@ export function createStore(directory) {
     const currency = provider === "stars" ? "XTR" : "RUB";
     const total = currency === "XTR" ? starsFor(config) : config.rubles * 100;
     if (!config.fileId || total <= 0) throw new Error("Продажи пока недоступны");
+    if (provider === "stars" && !config.telegramPayments) throw new Error("Оплата в Telegram выключена");
     if (provider === "stars" && expectedAmount !== undefined && expectedAmount !== total) throw new StarsQuoteChanged();
     const id = randomUUID();
     const now = Date.now();
@@ -203,10 +232,13 @@ export function createStore(directory) {
     return /** @type {Purchase} */ (order(id));
   }
 
-  /** @param {Parameters<typeof insertOrder>[0] & {attribution?: {counter: string, clientId: string, yclid: string, campaigns: Record<string, string>}}} details */
+  /** @param {Parameters<typeof insertOrder>[0] & {paymentProfileId?: number|null, attribution?: {counter: string, clientId: string, yclid: string, campaigns: Record<string, string>}}} details */
   function createOrder(details) {
     return transaction(() => {
       const purchase = insertOrder(details);
+      if (details.paymentProfileId != null) {
+        run("INSERT INTO order_payment_profile (order_id, profile_id) VALUES (?, ?)", purchase.id, details.paymentProfileId);
+      }
       if (details.attribution && !purchase.test) {
         const { counter, clientId, yclid, campaigns } = details.attribution;
         const now = Date.now();
@@ -388,6 +420,49 @@ export function createStore(directory) {
       VALUES (?, ?, ?, ?, ?)`, telegramId, String(messageId), direction, body.slice(0, 4096), Date.now());
   }
 
+  const hasChat = (id) => Boolean(get("SELECT 1 FROM chats WHERE telegram_id = ? LIMIT 1", id)
+    || get("SELECT 1 FROM orders WHERE telegram_id = ? LIMIT 1", id));
+
+  function supportContacts(page) {
+    return all(`WITH contacts AS (
+        SELECT telegram_id, MAX(created_at) AS recent FROM chats WHERE direction = 'in' GROUP BY telegram_id
+      )
+      SELECT c.telegram_id, c.recent, (
+        SELECT substr(body, 1, 120) FROM chats WHERE telegram_id = c.telegram_id AND direction = 'in'
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+      ) AS preview FROM contacts c ORDER BY c.recent DESC, c.telegram_id LIMIT 11 OFFSET ?`, (page - 1) * 10);
+  }
+
+  function supportThread(chat, page) {
+    return all(`SELECT * FROM (
+        SELECT direction, body, created_at, NULL AS state, NULL AS error, rowid AS position
+          FROM chats WHERE telegram_id = ?
+        UNION ALL
+        SELECT 'out', json_extract(body, '$.text'), created_at, state, error, rowid
+          FROM outbox WHERE kind = 'support' AND destination = ? AND state <> 'sent'
+      ) ORDER BY created_at DESC, position DESC LIMIT 31 OFFSET ?`, chat, chat, (page - 1) * 30);
+  }
+
+  function queueSupportReply(chat, text, requestId) {
+    if (!validTelegramId(chat) || typeof text !== "string" || !text.trim()
+        || text.length > 2000 || !orderIdValid(requestId)) return false;
+    return transaction(() => {
+      if (!hasChat(chat)) return false;
+      const dedupe = `support:${chat}:${requestId}`;
+      if (get("SELECT 1 FROM outbox WHERE dedupe = ?", dedupe)) return true;
+      enqueue({ channel: "telegram", destination: chat, kind: "support", body: JSON.stringify({ text }), dedupe });
+      audit("admin_reply", chat);
+      return true;
+    });
+  }
+
+  function finishSupportReply(job, messageId, text) {
+    transaction(() => {
+      if (!finishDelivery(job).changes) return;
+      logChat(job.destination, messageId, "out", text);
+    });
+  }
+
   function takeDelivery(channel) {
     return transaction(() => {
       const now = Date.now();
@@ -405,7 +480,7 @@ export function createStore(directory) {
     const now = Date.now();
     const state = failure ? (permanent || job.attempts >= 6 ? "failed" : "queued") : "sent";
     const next = now + Math.max(retryAfter, Math.min(60 * 60_000, 30_000 * (2 ** (job.attempts - 1))));
-    run(`UPDATE outbox SET state = ?, available_at = ?, lease = NULL, sent_at = ?, error = ?
+    return run(`UPDATE outbox SET state = ?, available_at = ?, lease = NULL, sent_at = ?, error = ?
       WHERE id = ? AND lease = ?`, state, next, failure ? null : now, failure, job.id, job.lease);
   }
 
@@ -422,16 +497,18 @@ export function createStore(directory) {
   }
 
   return {
-    db, directory, settings, updateSettings, saveMail, saveMarketing, saveSaleTerms, addFile, audit, grant, byToken, order, createOrder, receivePayment,
+    db, directory, settings, updateSettings, saveMail, saveMarketing, saveSaleTerms, paymentProfile, savePaymentProfile,
+    addFile, audit, grant, byToken, order, createOrder, receivePayment,
     refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat,
     queueStarsInvoice, hasInvoice, promptForEmail, emailDraft,
+    clearEmailDraft: (id) => run("DELETE FROM telegram_email_drafts WHERE telegram_id = ?", id),
+    hasChat, supportContacts, supportThread, queueSupportReply, finishSupportReply,
     enqueue, takeDelivery, finishDelivery, allow,
     storeRemoteId: (id, remoteId) => run("UPDATE orders SET remote_id = ? WHERE id = ? AND remote_id IS NULL", remoteId, id),
     byRemoteId: (provider, remoteId) => get("SELECT * FROM orders WHERE provider = ? AND remote_id = ?", provider, remoteId),
     file: (id) => get("SELECT * FROM files WHERE id = ?", id),
     cursor: () => settings().telegramOffset ?? 0,
     setCursor: (offset) => writeSetting("telegramOffset", offset),
-    hasChat: (id) => Boolean(get("SELECT 1 FROM chats WHERE telegram_id = ? LIMIT 1", id)),
     setProxyHealth: (health) => writeSetting("proxyHealth", health),
     setTelegramAvatar: (revision) => writeSetting("telegramAvatar", revision),
     adConversions: (counter, start, end) => all(`SELECT a.yclid, a.client_id, o.paid_at, o.amount

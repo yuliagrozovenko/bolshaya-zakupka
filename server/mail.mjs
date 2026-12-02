@@ -1,25 +1,10 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { validEmail } from "./store.mjs";
+import { seal, unseal } from "./sealed-settings.mjs";
 
 export const defaultEmailSubject = "Ваша книга «Большая закупка»";
 export const defaultEmailBody = "Спасибо за покупку! Скачайте книгу по ссылке:\n{link}";
 
-const keyFor = (secret) => createHash("sha256").update("shop-smtp\0" + secret).digest();
-
-function seal(password, secret) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", keyFor(secret), iv);
-  const ciphertext = Buffer.concat([cipher.update(password, "utf8"), cipher.final()]);
-  return [iv, cipher.getAuthTag(), ciphertext].map((part) => part.toString("base64url")).join(".");
-}
-
-function unseal(value, secret) {
-  if (!value) return "";
-  const [iv, tag, bytes] = value.split(".").map((part) => Buffer.from(part, "base64url"));
-  const cipher = createDecipheriv("aes-256-gcm", keyFor(secret), iv);
-  cipher.setAuthTag(tag);
-  return Buffer.concat([cipher.update(bytes), cipher.final()]).toString("utf8");
-}
+const mailPurpose = "shop-smtp";
 
 function environmentProfile(config) {
   if (!config.smtpUrl || !config.smtpFrom) return undefined;
@@ -42,7 +27,7 @@ export function mailOptions(config, settings) {
   try {
     const url = new URL(`${profile.tls === "tls" ? "smtps" : "smtp"}://${profile.host}:${profile.port}`);
     url.username = encodeURIComponent(profile.user);
-    url.password = encodeURIComponent(unseal(profile.password, config.adminSessionSecret));
+    url.password = encodeURIComponent(unseal(profile.password, config.adminSessionSecret, mailPurpose));
     if (profile.tls === "starttls") url.searchParams.set("requireTLS", "true");
     return { url: url.href, from: profile.from };
   } catch { return undefined; }
@@ -82,11 +67,11 @@ export function parseMailForm(form, config, settings) {
   const sameServer = old.host.toLowerCase() === host && old.port === port && old.tls === tls && old.user === user;
   if (!password && sameServer && old.hasPassword) {
     password = settings.mail?.profile
-      ? unseal(settings.mail.profile.password, config.adminSessionSecret)
+      ? unseal(settings.mail.profile.password, config.adminSessionSecret, mailPurpose)
       : decodeURIComponent(new URL(config.smtpUrl).password);
   }
   if (Boolean(password) !== Boolean(user)) throw new Error("Укажите логин и пароль приложения");
-  return { enabled: true, profile: { host, port, tls, user, from, password: password ? seal(password, config.adminSessionSecret) : "" }, subject, body };
+  return { enabled: true, profile: { host, port, tls, user, from, password: password ? seal(password, config.adminSessionSecret, mailPurpose) : "" }, subject, body };
 }
 
 export function bookEmail(settings, link, test) {

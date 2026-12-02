@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const web = "http://127.0.0.1:4328";
@@ -107,6 +107,31 @@ if (process.argv[2] === "buy") {
   assert.match((await call("setMyShortDescription", (params) => params.short_description)).short_description, /PDF/);
   assert((await call("setMyCommands", (params) => params.commands)).commands.some((entry) => entry.command === "paysupport"));
   const admin = await adminHeaders();
+  const supportBuyer = 12014;
+  const question = "Как скачать книгу после покупки?";
+  const reply = "Откройте «Мои покупки» и нажмите «Скачать книгу».";
+  await updates(message(supportBuyer, { text: "/start support" }));
+  await updates(message(supportBuyer, { text: question }));
+  await call("sendMessage", (params) => String(params.chat_id) === String(supportBuyer) && params.text.includes("Ответ придёт"));
+  const supportPath = `/admin?chat=${supportBuyer}`;
+  const thread = await (await request(supportPath, { headers: admin })).text();
+  assert(thread.includes(question));
+  const replyForm = { action: "reply", chat: String(supportBuyer), text: reply, requestId: randomUUID() };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const queued = await post("/admin", new URLSearchParams(replyForm), admin);
+    assert.match(queued.headers.get("location"), /chat=12014.*result=reply-queued#reply/);
+  }
+  await call("sendMessage", (params) => String(params.chat_id) === String(supportBuyer) && params.text === reply);
+  await wait(async () => (await (await request(supportPath, { headers: admin })).text()).includes(reply), "Reply missing in admin");
+  assert.equal((await telegramCalls()).filter(({ params }) => params.text === reply).length, 1);
+  const setStars = (enabled) => post("/admin", new URLSearchParams({
+    action: "payment-stars", starKopeks: "250", ...(enabled ? { starsEnabled: "1" } : {}),
+  }), admin);
+  assert.match((await setStars(false)).headers.get("location"), /result=saved/);
+  assert.equal((await (await mini(miniBuyer, "list")).json()).ready, false);
+  assert.equal((await mini(miniBuyer, "buy", { accepted: true, expectedStars: quote })).status, 400);
+  assert.match((await setStars(true)).headers.get("location"), /result=saved/);
+  assert.equal((await (await mini(miniBuyer, "list")).json()).ready, true);
   await uploadPdf(original, admin);
   const settings = await post("/admin", new URLSearchParams({
     action: "settings", rubles: "1000", starKopeks: "250", emailMode: "link", telegramMode: "file",

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { runtime } from "../../server/config.mjs";
 import { syncKassa, webMethods } from "../../server/payments.mjs";
+import { paymentConfig } from "../../server/payment-settings.mjs";
 import { mailOptions } from "../../server/mail.mjs";
 import { RefreshOrder } from "./refresh-order";
 
@@ -39,10 +40,12 @@ export default async function OrderPage({ searchParams }: {
   const paid = status === "paid" || status === "test";
   const settings = store.settings();
   const support = settings.support;
+  const bot = config.telegramUsername;
+  const supportLink = bot && /^[a-z\d_]{5,32}$/i.test(bot) ? `https://t.me/${bot}?start=support` : undefined;
   const emailReady = Boolean(mailOptions(config, settings));
   const method = params.method === "wallet" ? "wallet" : "wallet_card";
   const canResume = status === "pending" && order?.provider === "yoomoney"
-    && webMethods(config, settings).some((entry) => entry.name === method);
+    && webMethods(paymentConfig(config, store, order.id), settings).some((entry) => entry.name === method);
   return (
     <main className="order-page">
       {status === "pending" && <RefreshOrder />}
@@ -76,6 +79,7 @@ export default async function OrderPage({ searchParams }: {
         )}
         <div className="order-links">
           {emailReady && <a className="text-link" href="/recover">Восстановить по email</a>}
+          {supportLink && <a className="text-link" href={supportLink}>Написать в поддержку</a>}
           <a className="text-link" href="/#buy">Вернуться к книге</a>
         </div>
       </article>

@@ -6,6 +6,8 @@ export function GET() {
   const bot = config.telegramUsername;
   const openBot = bot && /^[a-z\d_]{5,32}$/i.test(bot)
     ? `<a id="open-bot" class="button" href="https://t.me/${esc(bot)}" hidden>Открыть бота в Telegram</a>` : "";
+  const supportLink = openBot
+    ? `<a id="support-link" href="https://t.me/${esc(bot)}?start=support">Написать продавцу в Telegram</a>` : "";
   return html(`<main class="panel mini">
     <header class="mini-intro">
       <img class="mini-cover" src="/media/telegram-avatar.jpg" alt="" width="480" height="480">
@@ -25,6 +27,7 @@ export function GET() {
       <div id="orders"></div>
       <div id="order-pages" class="inline"></div>
       <p id="support"></p>
+      ${supportLink}
     </div>
   </main><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/mini-commerce.js" defer></script>`);
 }

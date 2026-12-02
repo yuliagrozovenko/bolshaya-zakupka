@@ -5,7 +5,8 @@ export function readConfig(env = process.env) {
   return {
     dataDir: resolve(/* turbopackIgnore: true */ env.DATA_DIR || "./data"),
     origin: env.PUBLIC_ORIGIN?.replace(/\/$/, "") || "http://127.0.0.1:3000",
-    yooMoneyWallet: env.YOOMONEY_ENABLED === "1" ? env.YOOMONEY_WALLET : undefined,
+    yooMoneyEnabled: env.YOOMONEY_ENABLED === "1",
+    yooMoneyWallet: env.YOOMONEY_WALLET,
     yooMoneySecret: env.YOOMONEY_NOTIFICATION_SECRET,
     yooKassaShopId: env.YOOKASSA_SHOP_ID,
     yooKassaKey: env.YOOKASSA_SECRET_KEY,

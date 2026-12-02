@@ -36,7 +36,13 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
     const job = store.takeDelivery(channel);
     if (!job) return false;
     try {
-      if (job.kind === "message" || job.kind === "invoice") {
+      if (job.kind === "support") {
+        if (!telegram) throw new Error("Telegram пока не настроен");
+        const { text } = JSON.parse(job.body);
+        const sent = await telegram.call("sendMessage", { text, chat_id: job.destination });
+        store.finishSupportReply(job, sent.message_id, text);
+        return true;
+      } else if (job.kind === "message" || job.kind === "invoice") {
         if (!telegram) throw new Error("Telegram пока не настроен");
         const body = JSON.parse(job.body);
         const sent = await telegram.call(job.kind === "message" ? "sendMessage" : "sendInvoice",

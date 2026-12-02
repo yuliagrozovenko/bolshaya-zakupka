@@ -9,12 +9,19 @@ const orderPages = document.getElementById("order-pages");
 const sitePrice = document.getElementById("site-price");
 const shop = document.getElementById("shop");
 const openBot = document.getElementById("open-bot");
+const supportLink = document.getElementById("support-link");
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 let currentPage = 0;
 let expectedStars = 0;
 let paying = false;
 let listRequest = 0;
 let awaitingOrder;
+
+supportLink?.addEventListener("click", (event) => {
+  if (!webapp?.openTelegramLink) return;
+  event.preventDefault();
+  webapp.openTelegramLink(supportLink.href);
+});
 
 async function api(action, values = {}) {
   if (!webapp?.initData) throw new Error("Откройте приложение через Telegram.");
@@ -58,7 +65,9 @@ async function list(page = currentPage) {
   expectedStars = data.stars;
   terms.hidden = !data.termsUrl;
   if (data.termsUrl) terms.href = data.termsUrl;
-  document.getElementById("support").textContent = data.support;
+  const support = document.getElementById("support");
+  support.textContent = data.support;
+  support.hidden = !data.support;
   pay.disabled = paying || !data.ready;
   pay.textContent = data.ready ? `Оплатить ${number.format(data.stars)} Stars` : "Оплата пока недоступна";
   sitePrice.hidden = !data.ready;

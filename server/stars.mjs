@@ -3,7 +3,7 @@ import { title } from "./payments.mjs";
 import { termsLink } from "./terms.mjs";
 
 export function starsReady(config, settings) {
-  return Boolean(config.telegramToken && (!config.telegramProxyRequired || config.telegramProxies?.trim())
+  return Boolean(settings.telegramPayments !== false && config.telegramToken && (!config.telegramProxyRequired || config.telegramProxies?.trim())
     && settings.fileId && termsLink(config, settings) && starsFor(settings));
 }
 

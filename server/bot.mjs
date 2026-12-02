@@ -63,8 +63,12 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   const settings = store.settings();
   const terms = termsLink(config, settings);
   const support = settings.support || termsContact(config, settings)?.text;
-  const sendSupport = () => send(support ? `Поддержка по оплате · ${support}\nМожете также написать сюда.`
-    : "Опишите вопрос об оплате в этом чате.");
+  const sendSupport = () => {
+    store.clearEmailDraft(sender);
+    const contact = support && support.toLowerCase() !== `@${config.telegramUsername}`.toLowerCase()
+      ? `\nДругой способ связи: ${support}` : "";
+    send("Напишите вопрос о книге, оплате или скачивании. Продавец ответит в этом чате. Если у вас есть номер заказа, укажите его." + contact);
+  };
   const skipEmail = (id) => [[{ text: "Без email", callback_data: `skip-email:${id}` }]];
   const queueInvoice = (amount, email = null, draftId = null) => {
     if (!starsReady(config, settings)) { send("Оплата пока недоступна."); return; }
@@ -115,6 +119,13 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     if (message?.message_id) store.logChat(sender, message.message_id, "in", "Сообщение с вложением");
     return;
   }
+  const [raw, argument] = text.split(/\s+/, 2);
+  const command = raw.split("@")[0];
+  if (command === "/support" || command === "/paysupport" || (command === "/start" && argument === "support")) {
+    store.logChat(sender, message.message_id, "in", "Открыта поддержка");
+    sendSupport();
+    return;
+  }
   const draft = !text.startsWith("/") && store.emailDraft(sender);
   if (draft) {
     if (!mailOptions(config, settings)) {
@@ -127,8 +138,6 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     }
     return;
   }
-  const [raw, argument] = text.split(/\s+/, 2);
-  const command = raw.split("@")[0];
   if (command === "/start" && argument?.startsWith("claim_")) {
     const linked = store.claim(argument.slice(6), sender);
     // Claim capabilities are intentionally omitted from the chat history.
@@ -140,7 +149,6 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   store.logChat(sender, message.message_id, "in", text);
   if (command === "/orders") { sendOrders(0); return; }
   if (command === "/terms") { send(terms || "Условия пока не опубликованы."); return; }
-  if (command === "/paysupport") { sendSupport(); return; }
   if (["/start", "/buy", "/menu"].includes(command)) {
     const keyboard = [];
     const price = starsFor(settings);
@@ -160,7 +168,7 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     send(intro + status, keyboard, command === "/start" ? "welcome" : "message");
     return;
   }
-  send("Сообщение передано продавцу.");
+  send("Сообщение передано продавцу. Ответ придёт в этот чат.");
 }
 
 export async function handleTelegramBatch(updates, context, running = () => true) {

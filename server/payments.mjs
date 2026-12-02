@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { equal, parsedParams } from "./security.mjs";
 import { orderIdValid } from "./store.mjs";
+import { paymentConfig } from "./payment-settings.mjs";
 
 const yooKassaBase = "https://api.yookassa.ru/v3/payments";
 export const yooMoneyForm = "https://yoomoney.ru/quickpay/confirm";
@@ -10,14 +11,14 @@ const description = "Электронная книга «Большая заку
 export function webMethods(config, settings) {
   if (!settings.fileId || !config.origin.startsWith("https://")) return [];
   const methods = [];
-  if (/^\d{10,20}$/.test(config.yooMoneyWallet || "") && config.yooMoneySecret) {
+  if (config.yooMoneyEnabled !== false && /^\d{10,20}$/.test(config.yooMoneyWallet || "") && config.yooMoneySecret) {
     methods.push({ name: "wallet", label: "Кошелёк ЮMoney" }, { name: "wallet_card", label: "Карта через ЮMoney" });
   }
   const cashReceipt = config.receiptMode === "yookassa" && Number.isInteger(config.receiptVat)
     && config.receiptVat >= 1 && config.receiptVat <= 12 && /^[a-z_]+$/.test(config.receiptSubject || "");
   const cashReady = config.receiptMode === "seller" || cashReceipt
     || (config.yooKassaMode === "test" && !config.receiptMode);
-  if (config.yooKassaShopId && config.yooKassaKey && ["test", "live"].includes(config.yooKassaMode) && cashReady) {
+  if (config.yooKassaEnabled !== false && config.yooKassaShopId && config.yooKassaKey && ["test", "live"].includes(config.yooKassaMode) && cashReady) {
     methods.push({ name: "card", label: config.yooKassaMode === "test" ? "Карта через ЮKassa (тест)" : "Карта через ЮKassa" });
   }
   return methods;
@@ -104,8 +105,10 @@ export async function beginKassa(store, config, purchase, token, transport) {
   return target.href;
 }
 
-export async function syncKassa(store, config, order, transport) {
-  if (!order?.remote_id || order.provider !== "yookassa" || !config.yooKassaKey || !config.yooKassaShopId) return;
+export async function syncKassa(store, baseConfig, order, transport) {
+  if (!order?.remote_id || order.provider !== "yookassa") return;
+  const config = paymentConfig(baseConfig, store, order.id);
+  if (!config.yooKassaKey || !config.yooKassaShopId) throw new Error("Проверка оплаты недоступна");
   const result = await yooKassaRequest(config, "/" + order.remote_id, {}, transport);
   if (result.id !== order.remote_id || result.metadata?.order !== order.id || result.test !== Boolean(order.test)) return;
   if (result.paid !== true || result.status !== "succeeded") return;

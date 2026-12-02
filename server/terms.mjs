@@ -20,7 +20,8 @@ export function termsContact(config, settings) {
   const bot = config.telegramUsername;
   for (const contact of [settings.saleTerms?.contact, settings.support, bot && "@" + bot]) {
     const href = contactHref(contact);
-    if (href) return { text: contact, href };
+    if (href) return { text: contact, href: bot && href.toLowerCase() === `https://t.me/${bot}`.toLowerCase()
+      ? href + "?start=support" : href };
   }
 }
 
@@ -79,7 +80,7 @@ export function termsPage(config, settings, preview = false) {
     <section>
       <h2>Оплата</h2>
       <p>На сайте цена указана в рублях, а способ оплаты выбирается при оформлении. Для покупок в боте и Mini App Telegram используется Telegram Stars. Сумма отображается до подтверждения оплаты.</p>
-      <p>Оплачивая заказ, вы принимаете эти условия. Продавец оформляет и передаёт чек в порядке, предусмотренном для самозанятых. Контакт для получения чека можно сообщить продавцу через поддержку.</p>
+      <p>Оплачивая заказ, вы принимаете эти условия. Продавец выдаёт чек в порядке, предусмотренном законодательством. Контакт для получения чека можно сообщить продавцу через поддержку.</p>
     </section>
     <section>
       <h2>Где скачать книгу</h2>
@@ -99,10 +100,10 @@ export function termsPage(config, settings, preview = false) {
     </section>
     <section>
       <h2>Продавец и поддержка</h2>
-      <p>${saleTerms.name ? esc(saleTerms.name) : "ФИО продавца указывается в админке"} · плательщик налога на профессиональный доход.</p>
+      <p>${saleTerms.name ? esc(saleTerms.name) : "ФИО продавца указывается в админке"}</p>
       ${saleTerms.inn ? `<p>ИНН ${esc(saleTerms.inn)}</p>` : ""}
       <p>Контакт по вопросам оплаты, чека, скачивания и возврата · ${contactLink}</p>
-      ${config.telegramUsername ? "<p>В боте магазина можно также отправить команду <code>/paysupport</code>.</p>" : ""}
+      ${config.telegramUsername ? "<p>Для обращения в боте магазина используйте команду <code>/support</code>.</p>" : ""}
       ${settings.marketing?.policyUrl ? `<p><a href="${esc(settings.marketing.policyUrl)}">Политика конфиденциальности</a></p>` : ""}
     </section>
     <a class="button secondary" href="${preview ? "/admin#terms" : "/#buy"}">${preview ? "Вернуться к настройкам" : "Вернуться к книге"}</a>

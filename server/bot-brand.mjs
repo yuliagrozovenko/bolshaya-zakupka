@@ -9,6 +9,7 @@ const commands = [
   { command: "buy", description: "Купить книгу" },
   { command: "orders", description: "Мои покупки" },
   { command: "terms", description: "Условия покупки" },
+  { command: "support", description: "Написать продавцу" },
   { command: "paysupport", description: "Поддержка по оплате" },
 ];
 

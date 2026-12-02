@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     const { orders, hasMore } = store.telegramOrderPage(user.id, page);
     return json({
       ready: starsReady(config, settings), rubles: settings.rubles, stars: starsFor(settings),
-      termsUrl: termsLink(config, settings), support: settings.support || termsContact(config, settings)?.text || "", emailReady,
+      termsUrl: termsLink(config, settings), support: settings.support || (config.telegramUsername ? "" : termsContact(config, settings)?.text) || "", emailReady,
       page, hasMore, orders: orders.map((order) => ({
         id: order.id, status: order.status, amount: order.amount, currency: order.currency,
         date: order.created_at, hasEmail: Boolean(order.email), test: Boolean(order.test),
@@ -32,7 +32,8 @@ export async function POST(request: Request) {
     });
   }
   if (body.action === "buy") {
-    if (!starsReady(config, settings) || body.accepted !== true) return json({ message: "Ознакомьтесь с условиями покупки." }, 400);
+    if (!starsReady(config, settings)) return json({ message: "Оплата пока недоступна." }, 400);
+    if (body.accepted !== true) return json({ message: "Ознакомьтесь с условиями покупки." }, 400);
     if (!Number.isSafeInteger(body.expectedStars) || body.expectedStars !== starsFor(settings)) {
       return json({ message: "Цена обновилась. Проверьте сумму и оформите заказ ещё раз." }, 409);
     }
