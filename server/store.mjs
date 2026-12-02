@@ -135,6 +135,13 @@ export function createStore(directory) {
     });
   }
 
+  function saveSaleTerms(value) {
+    transaction(() => {
+      writeSetting("saleTerms", value);
+      audit("sale_terms_saved", value.enabled ? "Опубликовано" : "Черновик");
+    });
+  }
+
   function updateSettings(input) {
     const saved = {};
     for (const [key, value] of Object.entries(input)) {
@@ -415,7 +422,7 @@ export function createStore(directory) {
   }
 
   return {
-    db, directory, settings, updateSettings, saveMail, saveMarketing, addFile, audit, grant, byToken, order, createOrder, receivePayment,
+    db, directory, settings, updateSettings, saveMail, saveMarketing, saveSaleTerms, addFile, audit, grant, byToken, order, createOrder, receivePayment,
     refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat,
     queueStarsInvoice, hasInvoice, promptForEmail, emailDraft,
     enqueue, takeDelivery, finishDelivery, allow,

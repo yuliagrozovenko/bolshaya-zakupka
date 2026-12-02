@@ -5,6 +5,7 @@ import { adminReady, authorized, equal, privateHeaders, sameOrigin, secure, sess
 import { orderIdValid, starsFor, validTelegramId } from "./store.mjs";
 import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
 import { conversionFile, exportDates, marketingSettings, purchaseGoal } from "./marketing.mjs";
+import { parseSaleTerms, termsPublished } from "./terms.mjs";
 
 const date = (timestamp) => timestamp ? new Date(timestamp).toLocaleString("ru-RU") : "—";
 const statusNames = { pending: "Ожидает", paid: "Оплачен", refunded: "Возврат", review: "На проверку",
@@ -16,6 +17,7 @@ const eventNames = {
   settings_updated: "Настройки обновлены",
   email_settings_updated: "Настройки почты обновлены",
   marketing_settings_updated: "Настройки SEO и рекламы обновлены",
+  sale_terms_saved: "Условия покупки обновлены",
   file_replaced: "PDF заменён",
   telegram_terms_accepted: "Условия покупки приняты в Telegram",
   payment_refunded: "Возврат платежа",
@@ -72,12 +74,13 @@ function dashboard(store, config, page, feedback) {
   const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs ?? "—", proxy.failures]);
   const mail = mailFormValues(config, settings);
   const marketing = settings.marketing || {};
+  const saleTerms = settings.saleTerms || {};
   const exportDays = exportDates();
   return html(`<main class="dashboard">
     <header class="bar"><div><p class="caption">Большая закупка</p><h1>Панель продавца</h1></div>
     <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
     <nav><a href="#orders">Заказы</a><a href="#payments">Платежи</a><a href="#messages">Чаты</a>
-      <a href="#delivery">Доставка</a><a href="#config">Настройки</a><a href="#marketing">SEO и реклама</a></nav>
+      <a href="#delivery">Доставка</a><a href="#config">Настройки</a><a href="#terms">Условия покупки</a><a href="#marketing">SEO и реклама</a></nav>
     ${feedback ? `<p class="feedback" role="status">${esc(feedback)}</p>` : ""}
     <section id="orders"><h2>Заказы</h2>${data.orders.length ? data.orders.map((order) => renderOrder(order, settings)).join("") : empty}</section>
     <section id="payments"><h2 id="payments-heading">История платежей</h2>${table("payments", ["Дата", "Провайдер", "Сумма", "Статус", "Операция", "Заказ"],
@@ -98,7 +101,7 @@ function dashboard(store, config, page, feedback) {
       <label>Email по умолчанию<select name="emailMode">${modeOptions(settings.emailMode)}</select></label>
       <label>Telegram по умолчанию<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
       <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
-      <label>HTTPS-ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
+      <label>Внешняя ссылка на условия (если есть)<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
       </div><p>${stars ? `Цена книги в Telegram — ${price(stars, "XTR")}.` : "Цена книги в Telegram ещё не задана."}</p><button>Сохранить настройки</button></form>
       <h3 id="email">Почта для отправки книги</h3>
       <p>${mailOptions(config, settings) ? `Адрес отправителя: ${esc(mail.from)}` : "Доставка по email выключена."}</p>
@@ -126,6 +129,18 @@ function dashboard(store, config, page, feedback) {
       <h3 id="audit-heading">Журнал событий</h3>${table("audit", ["Дата", "Действие", "Объект"],
         data.audit.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]))}
     </section>
+    <section id="terms"><h2>Условия покупки книги</h2>
+      <p>${termsPublished(config, settings) ? '<a href="/terms">Открыть опубликованные условия</a>' : '<a href="/admin/terms">Открыть черновик условий</a>'}</p>
+      <form method="post">${action("sale-terms")}<div class="fields">
+        <label>ФИО продавца для публикации<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}"></label>
+        <label>ИНН для публикации<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}"></label>
+        <label>Контакт продавца<input name="sellerContact" maxlength="200" value="${esc(saleTerms.contact)}" placeholder="@пользователь или email"></label>
+      </div>
+        <p class="field-hint">Если оставить контакт пустым, используем контакт поддержки из настроек или Telegram-бота магазина.</p>
+        <label class="inline"><input name="publishTerms" type="checkbox" value="1"${saleTerms.enabled ? " checked" : ""}> Опубликовать условия на сайте и подключить ссылку в Telegram</label>
+        <button>Сохранить условия</button>
+      </form>
+    </section>
     <section id="marketing"><h2>SEO и реклама</h2>
       <form method="post">${action("marketing")}<div class="fields">
         <label>Номер счётчика Яндекс Метрики<input name="counter" inputmode="numeric" pattern="[1-9][0-9]{0,14}" maxlength="15" value="${esc(marketing.counter)}"></label>
@@ -145,6 +160,7 @@ const messages = {
   saved: "Сохранено.",
   queued: "Поставлено в очередь.",
   invalid: "Проверьте значения и доступ к заказу.",
+  "terms-invalid": "Проверьте ФИО продавца и контакт. Если указываете ИНН, введите 12 цифр.",
   upload: "Выберите PDF-файл размером до 20 МБ.",
 };
 
@@ -190,6 +206,10 @@ export async function adminPost(request) {
         return back("invalid", "#email");
       }
     }
+    if (verb === "sale-terms") {
+      store.saveSaleTerms(parseSaleTerms(form, config, store.settings()));
+      return back("saved", "#terms");
+    }
     if (verb === "marketing") {
       store.saveMarketing(marketingSettings(form));
       return back("saved", "#marketing");
@@ -227,8 +247,9 @@ export async function adminPost(request) {
       }
     }
   } catch {
-    const section = verb === "marketing" || verb === "conversions" ? "#marketing" : verb === "upload" ? "#config" : "";
-    return back(verb === "upload" ? "upload" : "invalid", section);
+    const section = verb === "marketing" || verb === "conversions" ? "#marketing"
+      : verb === "upload" ? "#config" : verb === "sale-terms" ? "#terms" : "";
+    return back(verb === "upload" ? "upload" : verb === "sale-terms" ? "terms-invalid" : "invalid", section);
   }
   return back("invalid");
 }

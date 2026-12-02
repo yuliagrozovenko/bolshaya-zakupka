@@ -3,6 +3,7 @@ import Script from "next/script";
 import { runtime } from "../server/config.mjs";
 import { mailOptions } from "../server/mail.mjs";
 import { webMethods } from "../server/payments.mjs";
+import { termsLink } from "../server/terms.mjs";
 import { menu } from "./menu";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +40,7 @@ export default async function Home() {
   const price = new Intl.NumberFormat("ru-RU").format(settings.rubles) + "\u00a0₽";
   const tracking = settings.marketing?.counter;
   const privacy = settings.marketing?.policyUrl;
+  const terms = termsLink(config, settings);
   const bot = config.telegramUsername;
   const supportLink = bot && /^[a-z\d_]{5,32}$/i.test(bot) ? `https://t.me/${bot}` : undefined;
   const url = new URL("/", config.origin).href;
@@ -196,6 +198,7 @@ export default async function Home() {
                     <span>{method.label}</span>
                   </label>)}
                 </fieldset>
+                {terms && <p className="payment-note">Оплачивая заказ, вы принимаете <a className="text-link" href={terms}>условия покупки</a>.</p>}
                 <button className="button button-primary" type="submit">Перейти к оплате</button>
               </form>}
               {!methods.length && <p className="payment-note">Онлайн-оплата пока недоступна</p>}
@@ -224,7 +227,7 @@ export default async function Home() {
           <span>Кулинарная книга в PDF</span>
           <div className="footer-links">
             {supportLink && <a className="text-link" href={supportLink}>Поддержка в Telegram</a>}
-            {settings.termsUrl && <a className="text-link" href={settings.termsUrl}>Условия покупки</a>}
+            {terms && <a className="text-link" href={terms}>Условия покупки</a>}
             {privacy && <a className="text-link" href={privacy}>Политика конфиденциальности</a>}
             {tracking && <button className="text-link analytics-settings" type="button" data-analytics-settings hidden>Настройки аналитики</button>}
           </div>

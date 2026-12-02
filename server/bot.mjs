@@ -2,6 +2,7 @@ import { starsInvoice, starsProof, starsReady } from "./stars.mjs";
 import { StarsQuoteChanged, starsFor, validEmail, validTelegramId } from "./store.mjs";
 import { miniAppUrl } from "./bot-brand.mjs";
 import { mailOptions } from "./mail.mjs";
+import { termsContact, termsLink } from "./terms.mjs";
 
 export async function handleTelegramUpdate(update, { config, store, telegram }) {
   const info = update.pre_checkout_query;
@@ -60,7 +61,9 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     return;
   }
   const settings = store.settings();
-  const sendSupport = () => send(settings.support ? `Поддержка по оплате: ${settings.support}\nМожете также написать сюда.`
+  const terms = termsLink(config, settings);
+  const support = settings.support || termsContact(config, settings)?.text;
+  const sendSupport = () => send(support ? `Поддержка по оплате · ${support}\nМожете также написать сюда.`
     : "Опишите вопрос об оплате в этом чате.");
   const skipEmail = (id) => [[{ text: "Без email", callback_data: `skip-email:${id}` }]];
   const queueInvoice = (amount, email = null, draftId = null) => {
@@ -136,14 +139,14 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   }
   store.logChat(sender, message.message_id, "in", text);
   if (command === "/orders") { sendOrders(0); return; }
-  if (command === "/terms") { send(settings.termsUrl || "Условия пока не опубликованы."); return; }
+  if (command === "/terms") { send(terms || "Условия пока не опубликованы."); return; }
   if (command === "/paysupport") { sendSupport(); return; }
   if (["/start", "/buy", "/menu"].includes(command)) {
     const keyboard = [];
     const price = starsFor(settings);
     const selling = starsReady(config, settings);
     if (selling) keyboard.push(
-      [{ text: "Условия покупки", url: settings.termsUrl }],
+      [{ text: "Условия покупки", url: terms }],
       [{ text: `Принять условия и купить за ${price} Stars`, callback_data: `buy:${price}` }],
     );
     const url = miniAppUrl(config.origin);

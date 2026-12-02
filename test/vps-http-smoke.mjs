@@ -28,6 +28,26 @@ assert.equal(login.status, 303);
 const adminKey = usernameCookie(login, "zakupka_admin");
 assert(adminKey);
 const adminCookie = `zakupka_admin=${adminKey}`;
+assert.equal((await fetchPage("/terms")).status, 404);
+assert.equal((await fetchPage("/admin/terms")).headers.get("location"), "/admin");
+const draft = await fetchPage("/admin/terms", { headers: { Cookie: adminCookie } });
+assert.equal(draft.status, 200);
+assert.match(await draft.text(), /Предпросмотр для продавца/);
+
+const invalidTerms = await post("/admin", new URLSearchParams({ action: "sale-terms", publishTerms: "1" }), adminCookie);
+assert.match(invalidTerms.headers.get("location") || "", /result=terms-invalid#terms/);
+const sellerDetails = { action: "sale-terms", sellerName: "Иванова Анна Петровна", sellerContact: "seller@example.test" };
+const saveDraft = await post("/admin", new URLSearchParams(sellerDetails), adminCookie);
+assert.match(saveDraft.headers.get("location") || "", /result=saved#terms/);
+assert.equal((await fetchPage("/terms")).status, 404);
+const publishTerms = await post("/admin", new URLSearchParams({ ...sellerDetails, publishTerms: "1" }), adminCookie);
+assert.match(publishTerms.headers.get("location") || "", /result=saved#terms/);
+const publicTerms = await fetchPage("/terms");
+assert.equal(publicTerms.status, 200);
+const termsHtml = await publicTerms.text();
+assert.match(termsHtml, /Публичная оферта/);
+assert.match(termsHtml, /Рецепты заготовок из творога, курицы, говядины и фарша/);
+assert.match(termsHtml, /href="mailto:seller@example.test"/);
 
 async function uploadPdf(pdf) {
   const form = new FormData();
@@ -40,11 +60,12 @@ async function uploadPdf(pdf) {
 await uploadPdf(original);
 const setup = await post("/admin", new URLSearchParams({
   action: "settings", rubles: "1000", starKopeks: "250", emailMode: "link", telegramMode: "file",
-  support: "seller@example.test", termsUrl: `${origin}/terms`,
+  support: "seller@example.test", termsUrl: `${origin}/external-terms`,
 }), adminCookie);
 assert.match(setup.headers.get("location") || "", /result=saved/);
 const storefront = await (await fetchPage("/")).text();
 assert.match(storefront, /Кошелёк ЮMoney/);
+assert.match(storefront, /href="https:\/\/shop\.example\.test\/terms">условия покупки/);
 assert.match(storefront, /<meta name="referrer" content="strict-origin"/);
 const taggedLanding = await (await fetchPage("/?utm_source=yandex&yclid=123456")).text();
 assert.match(taggedLanding, /rel="canonical" href="https:\/\/shop\.example\.test\//);
@@ -140,6 +161,7 @@ assert.equal(miniState.status, 200);
 const price = await miniState.json();
 assert.equal(price.stars, 400);
 assert.equal(price.rubles, 1000);
+assert.equal(price.termsUrl, `${origin}/terms`);
 assert.deepEqual(price.orders, []);
 assert.equal(price.emailReady, false);
 

@@ -1,9 +1,10 @@
 import { orderIdValid, starsFor, validTelegramId } from "./store.mjs";
 import { title } from "./payments.mjs";
+import { termsLink } from "./terms.mjs";
 
 export function starsReady(config, settings) {
   return Boolean(config.telegramToken && (!config.telegramProxyRequired || config.telegramProxies?.trim())
-    && settings.fileId && settings.termsUrl && starsFor(settings));
+    && settings.fileId && termsLink(config, settings) && starsFor(settings));
 }
 
 export function starsInvoice(order) {

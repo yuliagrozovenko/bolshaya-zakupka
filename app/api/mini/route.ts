@@ -5,6 +5,7 @@ import { createStarsInvoice, starsReady } from "../../../server/stars.mjs";
 import { StarsQuoteChanged, starsFor, orderIdValid, validEmail } from "../../../server/store.mjs";
 import { telegramClient } from "../../../server/telegram.mjs";
 import { mailOptions } from "../../../server/mail.mjs";
+import { termsContact, termsLink } from "../../../server/terms.mjs";
 
 let telegram: ReturnType<typeof telegramClient> | undefined;
 
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
     const { orders, hasMore } = store.telegramOrderPage(user.id, page);
     return json({
       ready: starsReady(config, settings), rubles: settings.rubles, stars: starsFor(settings),
-      termsUrl: settings.termsUrl, support: settings.support, emailReady,
+      termsUrl: termsLink(config, settings), support: settings.support || termsContact(config, settings)?.text || "", emailReady,
       page, hasMore, orders: orders.map((order) => ({
         id: order.id, status: order.status, amount: order.amount, currency: order.currency,
         date: order.created_at, hasEmail: Boolean(order.email), test: Boolean(order.test),
