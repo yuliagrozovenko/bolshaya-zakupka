@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createStore, starsFor } from "../server/store.mjs";
+import { uploadPdf, downloadResponse } from "../server/files.mjs";
+import { moneyNotice, moneyFormFields, syncKassa } from "../server/payments.mjs";
+import { authorized, sessionCookie, telegramIdentity } from "../server/security.mjs";
+import { telegramClient } from "../server/telegram.mjs";
+import { handleTelegramUpdate } from "../server/bot.mjs";
+import { createStarsInvoice } from "../server/stars.mjs";
+import { deliveryWorker } from "../server/delivery.mjs";
+
+const original = Buffer.from("%PDF-1.7\nBooks v1\n%%EOF");
+const replacement = Buffer.from("%PDF-1.7\nBooks v2\n%%EOF");
+const sampleEmail = "buyer@example.test";
+const config = {
+  origin: "https://shop.example.test", telegramToken: "123:Test_Token", telegramTest: false,
+  yooMoneyWallet: "410011234567890", telegramProxies: "", smtpFrom: "shop@example.test",
+};
+
+async function fixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), "book-commerce-test-"));
+  const store = createStore(directory);
+  t.after(async () => { store.db.close(); await rm(directory, { recursive: true, force: true }); });
+  const file = await uploadPdf(store, "cookbook.pdf", original);
+  store.updateSettings({ rubles: 1000, starKopeks: 250, termsUrl: "https://shop.example.test/terms" });
+  return { store, file };
+}
+
+function yoomoneyProof(fields) {
+  const values = {
+    notification_type: "card-incoming", operation_id: "txn-1", amount: "970.00", withdraw_amount: "1000.00",
+    currency: "643", datetime: "2026-12-02T08:28:34Z", sender: "", unaccepted: "false", codepro: "false", ...fields,
+  };
+  const content = Object.keys(values).sort().map((key) => key + "=" + encodeURIComponent(values[key])).join("&");
+  return content + "&sign=" + createHmac("sha256", "demo").update(content).digest("hex");
+}
+
+test("ЮMoney confirms an exact order, replays grant no new deliveries, and original PDF survives replacement", async (t) => {
+  const { store, file } = await fixture(t);
+  const { order, token } = store.createOrder({ provider: "yoomoney", email: sampleEmail });
+  const form = moneyFormFields(order, config, token, "wallet_card");
+  assert.equal(form.sum, "1000.00");
+  assert.equal(form.paymentType, "AC");
+  assert.equal(downloadResponse(store, token).status, 403);
+  const body = yoomoneyProof({ label: form.label });
+  assert.equal(moneyNotice(body.replace("970.00", "999.00"), "demo"), undefined);
+  assert.equal(moneyNotice(body + "&currency=643", "demo"), undefined);
+  const wrongAmount = moneyNotice(yoomoneyProof({ label: form.label, operation_id: "wrong", withdraw_amount: "990.00" }), "demo");
+  assert.equal(store.receivePayment(wrongAmount), "review");
+  assert.equal(downloadResponse(store, token).status, 403);
+  const proof = moneyNotice(body, "demo");
+  assert.equal(store.receivePayment(proof), "paid");
+  assert.equal(store.receivePayment(proof), "duplicate");
+  assert.equal(store.snapshot().deliveries.length, 1);
+  assert.equal(store.snapshot().payments.length, 2);
+
+  const newFile = await uploadPdf(store, "new.pdf", replacement);
+  assert.notEqual(newFile.id, file.id);
+  assert.equal(store.createOrder({ provider: "yoomoney" }).order.file_id, newFile.id);
+  const download = downloadResponse(store, token);
+  assert.equal(download.headers.get("content-type"), "application/pdf");
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), original);
+  assert(store.refund("yoomoney", "txn-1"));
+  assert.equal(downloadResponse(store, token).status, 403);
+});
+
+test("Telegram identity is signed and bound to the exact purchase and price in Stars", async (t) => {
+  const { store } = await fixture(t);
+  assert.equal(starsFor(store.settings()), 400);
+  store.updateSettings({ starKopeks: 333 });
+  assert.equal(starsFor(store.settings()), 301);
+
+  const now = Date.now();
+  const fields = { auth_date: String(Math.floor(now / 1000)), user: '{"id":813}', signature: "external-signature" };
+  const payload = Object.entries(fields).sort().map(([key, value]) => `${key}=${value}`).join("\n");
+  const secret = createHmac("sha256", "WebAppData").update(config.telegramToken).digest();
+  const initData = new URLSearchParams({ ...fields, hash: createHmac("sha256", secret).update(payload).digest("hex") }).toString();
+  assert.deepEqual(telegramIdentity(initData, config.telegramToken, now), { id: "813" });
+  assert.equal(telegramIdentity(initData.replace("813", "812"), config.telegramToken, now), undefined);
+  assert.equal(telegramIdentity(initData, config.telegramToken, now + 3_700_000), undefined);
+  const { order, invoice } = createStarsInvoice(store, config, "813", sampleEmail);
+  assert.equal(invoice.currency, "XTR");
+  assert.equal(invoice.prices[0].amount, 301);
+  const calls = [];
+  const telegram = { call: async (...args) => { calls.push(args); } };
+  const ctx = { store, config, telegram };
+  const pre = { id: "q", invoice_payload: order.id, currency: "XTR", total_amount: 301 };
+  await handleTelegramUpdate({ pre_checkout_query: { ...pre, from: { id: 812 } } }, ctx);
+  assert.equal(calls.at(-1)[1].ok, false);
+  await handleTelegramUpdate({ pre_checkout_query: { ...pre, from: { id: 813 } } }, ctx);
+  assert.equal(calls.at(-1)[1].ok, true);
+  assert.equal(store.order(order.id).status, "pending");
+  await handleTelegramUpdate({ message: { from: { id: 813 }, chat: { id: 813, type: "private" }, message_id: 1,
+    successful_payment: { ...pre, telegram_payment_charge_id: "star-1" } } }, ctx);
+  assert.equal(store.order(order.id).status, "paid");
+  assert.deepEqual(new Set(store.snapshot().deliveries.map((row) => row.destination)), new Set(["813", sampleEmail]));
+});
+
+test("manual redelivery and email recovery use the stored buyer and book version", async (t) => {
+  const { store } = await fixture(t);
+  const { order, token } = store.createOrder({ provider: "yoomoney" });
+  const claim = store.grant(order.id, "claim");
+  assert(store.claim(claim, "813"));
+  assert(!store.claim(claim, "812"));
+  assert(!store.addBuyerEmail(token, sampleEmail));
+  store.receivePayment({ orderId: order.id, provider: "yoomoney", externalId: "money-1", currency: "RUB", amount: 100_000 });
+  assert(!store.addEmail(order.id, "812", sampleEmail));
+  assert(store.addBuyerEmail(token, sampleEmail));
+  assert(!store.addBuyerEmail(token, "someone-else@example.test"));
+  assert(store.sendManually(order.id, "email", "file"));
+  store.recoverEmail(sampleEmail);
+  const smtp = [];
+  const send = [];
+  const worker = deliveryWorker({
+    config, store, smtp: { sendMail: async (job) => smtp.push(job) },
+    telegram: { call: async (action, body, options) => {
+      send.push({ action, body, options }); return { message_id: 4 };
+    } },
+  });
+  for (let attempt = 0; attempt < 4; attempt++) assert(await worker());
+  assert.equal(await worker(), false);
+  assert.equal(send[0].action, "sendDocument");
+  assert.equal(send[0].body.chat_id, "813");
+  assert.deepEqual(send[0].options.attachment, original);
+  assert(smtp.every(({ to }) => to === sampleEmail));
+  assert.equal(smtp[1].attachments[0].filename, "cookbook.pdf");
+  assert.match(smtp[2].text, /https:\/\/shop\.example\.test\/order\?order=/);
+  assert(store.snapshot().deliveries.every((delivery) => delivery.state === "sent"));
+});
+
+test("paid status from ЮKassa is checked server-side and a test order exposes only a fixture", async (t) => {
+  const { store } = await fixture(t);
+  const { order, token } = store.createOrder({ provider: "yookassa", test: true });
+  const remote = "cbeb9371-715d-4c02-975d-62c51bc84079";
+  store.storeRemoteId(order.id, remote);
+  const response = {
+    id: remote, metadata: { order: order.id }, paid: true, status: "succeeded", test: false,
+    amount: { value: "1000.00", currency: "RUB" },
+  };
+  const check = () => syncKassa(store, { ...config, yooKassaShopId: "shop", yooKassaKey: "fixture" },
+    store.order(order.id), async () => Response.json(response));
+  await check();
+  assert.equal(downloadResponse(store, token).status, 403);
+  response.test = true;
+  await check();
+  assert.match(downloadResponse(store, token).headers.get("content-type"), /^text\/plain/);
+  response.refunded_amount = { value: "1000.00" };
+  await check();
+  assert.equal(downloadResponse(store, token).status, 403);
+});
+
+test("proxy pool measures configured routes and rotates after a failed route", async () => {
+  const asked = [];
+  const client = telegramClient({ ...config, telegramProxies: "http://one.example:8080,http://two.example:8080" },
+    async ({ url, agent }) => {
+      const host = agent.proxy.hostname;
+      const method = url.split("/").at(-1);
+      asked.push([method, host]);
+      if (method === "getMe" && host === "two.example") await new Promise((resolve) => setTimeout(resolve, 25));
+      if (method === "getUpdates" && host === "one.example") throw new Error("Offline");
+      return [];
+    });
+  await client.call("getUpdates", {}, { retry: true });
+  assert.deepEqual(asked.filter(([method]) => method === "getUpdates").map(([, host]) => host), ["one.example", "two.example"]);
+  assert.equal(client.health()[0].failures, 1);
+});
+
+test("admin session is signed, expiring and secure for HTTPS", () => {
+  const ready = { ...config, adminPassword: "a-very-long-test-password", adminSessionSecret: "a-different-long-session-secret-used-only-in-tests" };
+  const now = Date.now();
+  const cookie = sessionCookie(ready, now);
+  assert.match(cookie, /HttpOnly; SameSite=Strict; Path=\/admin; Secure/);
+  const request = new Request(config.origin + "/admin", { headers: { cookie: cookie.split(";")[0] } });
+  assert(authorized(request, ready, now));
+  assert(!authorized(request, ready, now + 9 * 3600_000));
+  assert(!authorized(request, { ...ready, adminSessionSecret: "rotated-secret-of-sufficient-test-length" }, now));
+});

@@ -4,37 +4,28 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
-    "dev": "vinext dev --host 127.0.0.1 --port 5173",
+    "dev": "next dev --hostname 127.0.0.1",
     "check": "tsc --noEmit",
-    "build": "vinext build",
-    "start": "wrangler dev --config dist/server/wrangler.json --local --ip 127.0.0.1 --port 4173 --inspector-port 0",
-    "deploy": "wrangler deploy --config dist/server/wrangler.json"
+    "build": "next build",
+    "start": "next start --hostname 0.0.0.0",
+    "worker": "node --env-file-if-exists=.env worker/commerce.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
+    "https-proxy-agent": "9.1.0",
     "next": "16.3.4",
+    "nodemailer": "10.6.2",
     "react": "19.2.6",
     "react-dom": "19.2.6",
-    "react-server-dom-webpack": "19.2.6"
+    "socks-proxy-agent": "10.1.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.37.1",
-    "@cloudflare/workers-types": "4.20260515.1",
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
-    "@vitejs/plugin-react": "6.0.2",
-    "@vitejs/plugin-rsc": "0.5.26",
-    "typescript": "5.9.3",
-    "vinext": "1.0.0-beta.5",
-    "vite": "8.0.13",
-    "wrangler": "4.92.0"
-  },
-  "overrides": {
-    "miniflare": {
-      "sharp": "0.35.4"
-    }
+    "typescript": "5.9.3"
   }
 }

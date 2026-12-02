@@ -14,6 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ru">
+      <head><link rel="stylesheet" href="/fonts/fonts.css" /></head>
       <body>{children}</body>
     </html>
   );

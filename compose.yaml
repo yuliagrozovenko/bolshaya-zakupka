@@ -1,0 +1,40 @@
+services:
+  app:
+    image: bolshaya-zakupka:local
+    build: .
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - application_data:/data
+    restart: unless-stopped
+  jobs:
+    image: bolshaya-zakupka:local
+    build: .
+    command: ["npm", "run", "worker"]
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - application_data:/data
+    restart: unless-stopped
+    stop_grace_period: 65s
+  caddy:
+    image: caddy:2
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST in .env to the HTTPS hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  application_data:
+  caddy_data:
+  caddy_config:

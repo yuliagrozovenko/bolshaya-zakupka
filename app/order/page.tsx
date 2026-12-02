@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { isOrderId, orderCookie, orderStatus } from "../../lib/checkout";
+import { runtime } from "../../server/config.mjs";
+import { syncKassa } from "../../server/payments.mjs";
 import { RefreshOrder } from "./refresh-order";
 
 export const dynamic = "force-dynamic";
@@ -12,27 +13,30 @@ export const metadata: Metadata = {
 
 const copy = {
   paid: ["Книга ваша", "Оплата подтверждена. Скачайте PDF и сохраните его на устройстве."],
-  "test-paid": ["Тестовая оплата подтверждена", "По кнопке можно скачать тестовый файл."],
-  pending: ["Ждём подтверждения", "Если вы уже оплатили заказ, дождитесь подтверждения от ЮKassa. Страница обновится автоматически."],
-  canceled: ["Платёж отменён", "Вы можете вернуться к книге и оплатить её заново."],
+  test: ["Тестовая оплата подтверждена", "По кнопке можно скачать тестовый файл."],
+  pending: ["Ждём подтверждения", "Если вы уже оплатили заказ, дождитесь подтверждения. Страница обновится автоматически."],
   refunded: ["Платёж возвращён", "Скачивание по этому заказу закрыто."],
-  missing: ["Заказ не найден", "Откройте страницу возврата после оплаты или начните покупку со страницы книги."],
-  unavailable: ["Не удалось проверить оплату", "Повторите проверку чуть позже. Если вы уже оплатили заказ, сохраните ссылку на эту страницу."],
-  checkout: ["Не удалось открыть оплату", "Вернитесь к книге и повторите попытку."],
-  email: ["Проверьте адрес почты", "Вернитесь к оформлению и укажите действующий адрес для чека."],
+  missing: ["Заказ не найден", "Откройте ссылку из письма или восстановите доступ по email."],
+  expired: ["Платёж пока не найден", "Если деньги были списаны, сохраните ссылку на заказ и свяжитесь с продавцом."],
 } as const;
 
 export default async function OrderPage({ searchParams }: {
-  searchParams: Promise<{ order?: string; error?: string }>;
+  searchParams: Promise<{ order?: string }>;
 }) {
-  const params = await searchParams;
-  const orderId = params.order ?? (await cookies()).get(orderCookie)?.value;
-  const status = params.error === "checkout" || params.error === "email" ? params.error : await orderStatus(orderId);
+  const { config, store } = runtime();
+  const input = (await searchParams).order ?? (await cookies()).get("zakupka_order")?.value;
+  const token = typeof input === "string" && /^[\w-]{32}$/.test(input) ? input : undefined;
+  let order = store.byToken(token, "buyer");
+  if (order?.provider === "yookassa" && order.status === "pending") {
+    await syncKassa(store, config, order).catch(() => undefined);
+    order = store.byToken(token, "buyer");
+  }
+  const status = order?.status === "paid" ? order.test ? "test" : "paid"
+    : order?.status === "refunded" ? "refunded"
+    : order?.status === "pending" ? (order.expires_at <= Date.now() ? "expired" : "pending") : "missing";
   const [title, body] = copy[status];
-  const paid = status === "paid" || status === "test-paid";
-  const retry = status === "pending" || status === "unavailable";
-  const sameOrder = isOrderId(orderId) ? `/order?order=${orderId}` : "/order";
-
+  const paid = status === "paid" || status === "test";
+  const support = store.settings().support;
   return (
     <main className="order-page">
       {status === "pending" && <RefreshOrder />}
@@ -40,11 +44,29 @@ export default async function OrderPage({ searchParams }: {
         <p className="eyebrow">Большая закупка</p>
         <h1>{title}</h1>
         <p>{body}</p>
+        {support && status === "expired" && <p>{support}</p>}
+        {paid && !order?.email && config.smtpUrl && config.smtpFrom && (
+          <form className="purchase-form" action="/api/order-email" method="post">
+            <input type="hidden" name="order" value={token} />
+            <label className="receipt-email">
+              <span>Email для доставки книги</span><input type="email" name="email" required autoComplete="email" maxLength={254} />
+            </label>
+            <button type="submit" className="button button-outline">Отправить на email</button>
+          </form>
+        )}
         <div className="order-actions">
-          {paid && <a className="button button-primary" href={`/api/download?order=${orderId}`} download>
-            {status === "paid" ? "Скачать книгу" : "Скачать тестовый файл"}
+          {paid && <a className="button button-primary" href={`/api/download?order=${token}`} download>
+            {status === "test" ? "Скачать тестовый файл" : "Скачать книгу"}
           </a>}
-          {retry && <a className="button button-primary" href={sameOrder}>Проверить ещё раз</a>}
+          {token && config.telegramToken && config.telegramUsername && !order?.telegram_id
+            && (status === "pending" || status === "paid") && (
+            <form method="post" action="/api/claim">
+              <input type="hidden" name="order" value={token} />
+              <button type="submit" className="button button-outline">Получить в Telegram</button>
+            </form>
+          )}
+          {status === "pending" && <a className="text-link" href={`/order?order=${token}`}>Проверить ещё раз</a>}
+          <a className="text-link" href="/recover">Восстановить по email</a>
           <a className="text-link" href="/#buy">Вернуться к книге</a>
         </div>
       </article>

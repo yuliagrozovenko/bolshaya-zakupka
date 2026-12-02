@@ -1,10 +1,14 @@
-import { getCheckoutConfig } from "../lib/checkout";
+import { runtime } from "../server/config.mjs";
+import { webMethods } from "../server/payments.mjs";
 import { menu } from "./menu";
 
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const checkout = await getCheckoutConfig();
+  const { config, store } = runtime();
+  const settings = store.settings();
+  const methods = webMethods(config, settings);
+  const price = new Intl.NumberFormat("ru-RU").format(settings.rubles) + "\u00a0₽";
 
   return (
     <>
@@ -30,7 +34,7 @@ export default async function Home() {
             <p className="hero-lead">Около 20 заготовок и 2–3 недели свободы от кухни.</p>
             <p className="hero-description">Выделите два дня по 3–4 часа на готовку без суеты. Потом собирайте обеды и ужины за 10 минут.</p>
             <div className="hero-actions">
-              <a className="button button-primary" href="#buy">Купить книгу <span className="button-divider"></span> 1&nbsp;000&nbsp;₽</a>
+              <a className="button button-primary" href="#buy">Купить книгу <span className="button-divider"></span> {price}</a>
               <a className="text-link" href="#inside">Заглянуть внутрь</a>
             </div>
           </div>
@@ -118,24 +122,20 @@ export default async function Home() {
               <p className="eyebrow">Электронная книга · PDF · 16 страниц</p>
               <h2 id="purchase-title">Большая <em>закупка</em></h2>
               <p>Рецепты, меню и список продуктов для домашних заготовок. После подтверждения оплаты здесь откроется скачивание PDF.</p>
-              <strong className="price">1&nbsp;000&nbsp;₽</strong>
+              <strong className="price">{price}</strong>
               <form className="purchase-form" action="/api/checkout" method="post">
-                {checkout.ready && checkout.receipt && (
+                {methods.length > 0 && (config.smtpUrl && config.smtpFrom
+                  || (config.receiptMode === "yookassa" && methods.some((method) => method.name === "card"))) && (
                   <label className="receipt-email">
-                    <span>Электронная почта для чека</span>
-                    <input type="email" name="email" autoComplete="email" required maxLength={254} />
+                    <span>{config.smtpUrl ? "Email для книги и восстановления доступа" : "Email для чека ЮKassa"}</span>
+                    <input type="email" name="email" autoComplete="email" maxLength={254} />
                   </label>
                 )}
-                <button className="button button-primary" type="submit" disabled={!checkout.ready}>
-                  {checkout.mode === "test" && checkout.ready ? "Проверить оплату" : "Оплатить картой"}
-                </button>
+                {methods.map(method => <button key={method.name} className="button button-primary"
+                  type="submit" name="method" value={method.name}>{method.label}</button>)}
               </form>
-              <p className="payment-note">
-                {checkout.ready
-                  ? checkout.mode === "test" ? "Тестовый режим ЮKassa. Деньги не списываются." : "Российская банковская карта · оплата через ЮKassa"
-                  : "Онлайн-оплата пока недоступна."}
-              </p>
-              {checkout.ready && <a className="text-link resume-link" href="/order">Проверить последний заказ</a>}
+              {!methods.length && <p className="payment-note">Онлайн-оплата пока недоступна.</p>}
+              <a className="text-link resume-link" href="/order">Проверить последний заказ</a>
             </div>
           </div>
         </section>

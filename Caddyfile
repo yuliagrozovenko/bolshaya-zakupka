@@ -1,0 +1,16 @@
+{$PUBLIC_HOST} {
+	encode
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+	}
+	@admin path /admin
+	request_body @admin {
+		max_size 22MB
+	}
+	@other not path /admin
+	request_body @other {
+		max_size 64KB
+	}
+	reverse_proxy app:3000
+}
