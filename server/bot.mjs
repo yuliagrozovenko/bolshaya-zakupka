@@ -43,7 +43,7 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   const sendOrders = (page) => {
     const { orders, hasMore } = store.telegramOrderPage(sender, page, true);
     const keyboard = orders.map((order, index) => [{ text: order.test ? "Тестовый файл" : `Скачать книгу · ${page * 10 + index + 1}`,
-      url: `${config.origin}/download?order=${store.grant(order.id, "download", 30 * 86_400_000)}` }]);
+      url: `${config.origin}/api/download?order=${store.grant(order.id, "download", 30 * 86_400_000)}` }]);
     const navigation = [];
     if (page > 0) navigation.push({ text: "Новее", callback_data: `orders:${page - 1}` });
     if (hasMore) navigation.push({ text: "Раньше", callback_data: `orders:${page + 1}` });

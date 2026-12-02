@@ -46,7 +46,7 @@ export default async function OrderPage({ searchParams }: {
         <p>{body}</p>
         {support && status === "expired" && <p>{support}</p>}
         <div className="order-top-actions">
-          {paid && <a className="button button-primary" href={`/download?order=${token}`}>
+          {paid && <a className="button button-primary" href={`/api/download?order=${token}`} download>
             {status === "test" ? "Скачать тестовый файл" : "Скачать книгу"}
           </a>}
           {token && config.telegramToken && config.telegramUsername && !order?.telegram_id
