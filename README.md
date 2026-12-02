@@ -1,8 +1,10 @@
 # Большая закупка
 
-Магазин электронной книги о домашних заготовках. Покупатель выбирает книгу на сайте или в Telegram, оплачивает заказ и получает доступ к PDF. Продавец ведёт заказы, переписку и настройки доставки в одной панели.
+Магазин электронной книги о домашних заготовках. Покупатель оплачивает заказ на сайте или в Telegram и получает PDF. Продавец управляет оплатой, доставкой и перепиской из одной панели.
 
-[Сайт магазина](https://karpenko.blagodaty.ru/) · [Бот в Telegram](https://t.me/LyubovKarpenko_bot) · [Документация](#документация) · [Проверки в GitHub Actions](https://github.com/yuliagrozovenko/bolshaya-zakupka/actions/workflows/vps.yml)
+[Сайт магазина](https://karpenko.blagodaty.ru/) · [Бот в Telegram](https://t.me/LyubovKarpenko_bot) · [Скриншоты](#интерфейсы) · [Документация](#документация)
+
+[![Проверки магазина и Telegram](https://github.com/yuliagrozovenko/bolshaya-zakupka/actions/workflows/vps.yml/badge.svg?branch=main)](https://github.com/yuliagrozovenko/bolshaya-zakupka/actions/workflows/vps.yml)
 
 ![Лендинг книги «Большая закупка» на компьютере](docs/images/storefront.webp)
 
@@ -48,10 +50,17 @@ npm run dev
 
 Локальный HTTP подходит для просмотра страниц и настроек. Для приёма платежей и запуска Mini App назначьте публичный HTTPS-адрес. Второй процесс запускается командой `npm run worker` и работает с той же папкой данных, что и сайт.
 
+Чтобы открыть продажи, загрузите PDF, укажите цену, подключите оплату и опубликуйте условия покупки. [Первые шаги в панели продавца](docs/admin.md#первоначальная-настройка)
+
+## Проверки
+
 ```bash
+npm run check
 npm test
 npm run build
 ```
+
+GitHub Actions прогоняет веб-заказ, проверку платежа и выдачу книги, покупку через бота и Mini App, ответ покупателю и восстановление доступа после перезапуска. [Запуск интеграционного стенда](docs/architecture.md#проверки)
 
 ## Документация
 
