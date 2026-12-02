@@ -4,9 +4,17 @@ import { HttpsProxyAgent } from "https-proxy-agent";
 import { SocksProxyAgent } from "socks-proxy-agent";
 
 class TelegramError extends Error {
-  constructor(code, message) {
-    super(message);
+  constructor(code, retryAfter) {
+    super("Telegram отклонил запрос");
     this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+class TelegramNetworkError extends Error {
+  constructor(beforeRequest) {
+    super("Сеть Telegram не ответила");
+    this.beforeRequest = beforeRequest;
   }
 }
 
@@ -30,11 +38,13 @@ function encodeBody(body, attachment) {
   return { buffer: Buffer.concat(parts), type: `multipart/form-data; boundary=${boundary}` };
 }
 
-function callHttps({ url, agent, body, attachment, timeout }) {
+export function telegramHttps({ url, agent, body, attachment, timeout, ca }) {
   const { buffer, type } = encodeBody(body, attachment);
   return new Promise((resolve, reject) => {
+    let authenticated = false;
+    const networkError = () => reject(new TelegramNetworkError(!authenticated));
     const req = request(url, {
-      agent, method: "POST", signal: AbortSignal.timeout(timeout),
+      agent, ca, method: "POST", signal: AbortSignal.timeout(timeout),
       headers: { "Content-Type": type, "Content-Length": buffer.length },
     }, (response) => {
       const chunks = [];
@@ -44,22 +54,35 @@ function callHttps({ url, agent, body, attachment, timeout }) {
         if (bytes > 2_000_000) response.destroy(new Error("Слишком большой ответ Telegram"));
         else chunks.push(chunk);
       });
-      response.on("error", reject);
+      response.on("error", networkError);
       response.on("end", () => {
         const code = response.statusCode || 502;
         let payload;
         try { payload = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {}
-        if (payload?.ok && code === 200) resolve(payload.result);
-        else if (payload?.ok === false && code >= 400 && code < 500) reject(new TelegramError(code, "Telegram отклонил запрос"));
-        else reject(new Error("Сеть Telegram не ответила"));
+        if (authenticated && payload?.ok && code === 200) resolve(payload.result);
+        else if (authenticated && payload?.ok === false && code >= 400 && code < 500) {
+          reject(new TelegramError(code, payload.parameters?.retry_after));
+        } else networkError();
       });
     });
-    req.on("error", reject);
+    const connect = setTimeout(() => req.destroy(new Error("Таймаут подключения Telegram")), Math.min(timeout, 3000));
+    connect.unref();
+    req.once("socket", (socket) => {
+      if (!socket.encrypted) return;
+      const connected = () => {
+        authenticated = socket.authorized;
+        if (authenticated) clearTimeout(connect);
+      };
+      if (socket.authorized) connected();
+      else socket.once("secureConnect", connected);
+    });
+    req.once("close", () => clearTimeout(connect));
+    req.on("error", networkError);
     req.end(buffer);
   });
 }
 
-export function telegramClient(config, transport = callHttps) {
+export function telegramClient(config, transport = telegramHttps) {
   if (!/^\d+:[\w-]+$/.test(config.telegramToken || "")) throw new Error("Токен Telegram не настроен");
   const entries = config.telegramProxies.split(/[\r\n,]+/).map((value) => value.trim()).filter(Boolean);
   if (config.telegramProxyRequired && !entries.length) throw new Error("Задайте пул прокси Telegram");
@@ -98,16 +121,19 @@ export function telegramClient(config, transport = callHttps) {
       if (!checkedAt) await probe();
       else void probe();
     }
+    const now = Date.now();
+    const deadline = now + timeout;
     const ranked = [...choices].sort((a, b) => {
-      const now = Date.now();
       const aBlocked = a.readyAt > now;
       const bBlocked = b.readyAt > now;
       if (aBlocked !== bBlocked) return aBlocked ? 1 : -1;
       return (a.misses - b.misses) || (a.speed - b.speed) || 0;
     });
-    for (const proxy of ranked.slice(0, retry ? 2 : 1)) {
+    for (const proxy of ranked) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
       try {
-        const result = await attempt(proxy, method, body, timeout, attachment);
+        const result = await attempt(proxy, method, body, remaining, attachment);
         proxy.readyAt = 0;
         proxy.misses = 0;
         return result;
@@ -115,6 +141,9 @@ export function telegramClient(config, transport = callHttps) {
         if (error instanceof TelegramError) throw error;
         proxy.misses += 1;
         proxy.readyAt = Date.now() + Math.min(60_000, proxy.misses * 5000);
+        // Methods such as sendDocument have no idempotency key. Switch routes
+        // immediately only when the request stayed outside Telegram.
+        if (!retry && !(error instanceof TelegramNetworkError && error.beforeRequest)) break;
       }
     }
     throw new Error("Telegram временно недоступен");

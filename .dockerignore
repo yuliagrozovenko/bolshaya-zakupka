@@ -7,7 +7,9 @@ data
 dist
 node_modules
 outputs
+test
 work
+.github
 .env*
 .dev.vars*
 **/*.pdf

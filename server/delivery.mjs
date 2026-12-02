@@ -6,19 +6,29 @@ import { syncKassa } from "./payments.mjs";
 const day = 86_400_000;
 
 export function deliveryWorker({ store, config, telegram, smtp }) {
-  const mailer = smtp ?? (config.smtpUrl && config.smtpFrom ? nodemailer.createTransport(config.smtpUrl) : undefined);
+  let mailer = smtp;
+  const mailTransport = () => {
+    if (mailer) return mailer;
+    if (!config.smtpUrl || !config.smtpFrom) throw new Error("Почта пока не настроена");
+    const url = new URL(config.smtpUrl);
+    if (!["smtp:", "smtps:"].includes(url.protocol)) throw new Error("Укажите SMTP-адрес");
+    for (const [option, limit] of Object.entries({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000 })) {
+      url.searchParams.set(option, String(limit));
+    }
+    mailer = nodemailer.createTransport(url.href);
+    return mailer;
+  };
   const bookLink = (id, kind, duration) => {
     const token = store.grant(id, kind, duration);
     return `${config.origin}${kind === "buyer" ? "/order" : "/api/download"}?order=${token}`;
   };
-  const mail = (job, subject, text, attachments = []) => {
-    if (!mailer) throw new Error("Почта пока не настроена");
-    return mailer.sendMail({ from: config.smtpFrom, to: job.destination, subject, text, attachments,
+  const mail = (job, subject, text, attachments = []) =>
+    mailTransport().sendMail({ from: config.smtpFrom, to: job.destination, subject, text, attachments,
+      signal: AbortSignal.timeout(55_000),
       messageId: `<${job.id}@${new URL(config.origin).hostname}>` });
-  };
 
-  return async function deliverOne() {
-    const job = store.takeDelivery();
+  return async function deliverOne(channel) {
+    const job = store.takeDelivery(channel);
     if (!job) return false;
     try {
       if (job.kind === "message" || job.kind === "invoice") {
@@ -65,9 +75,14 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
       store.finishDelivery(job);
     } catch (error) {
       const code = error?.code;
+      const smtpCode = error?.responseCode;
+      const refused = job.channel === "email" && smtpCode >= 500 && smtpCode < 600 && smtpCode !== 503;
       const description = code === 403 ? "Покупатель заблокировал бота" : code === 400 ? "Telegram отклонил отправку"
+        : smtpCode === 535 ? "Проверьте реквизиты SMTP" : refused ? "Почтовый сервер отклонил письмо"
         : "Временная ошибка доставки";
-      store.finishDelivery(job, description, code === 403 || code === 400);
+      const delay = code === 429 && Number.isSafeInteger(error.retryAfter * 1000) && error.retryAfter > 0
+        ? error.retryAfter * 1000 : 0;
+      store.finishDelivery(job, description, code === 403 || code === 400 || refused, delay);
     }
     return true;
   };

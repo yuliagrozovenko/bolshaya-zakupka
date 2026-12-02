@@ -11,7 +11,7 @@ services:
   jobs:
     image: bolshaya-zakupka:local
     build: .
-    command: ["npm", "run", "worker"]
+    command: ["node", "worker/commerce.mjs"]
     env_file: .env
     environment:
       DATA_DIR: /data

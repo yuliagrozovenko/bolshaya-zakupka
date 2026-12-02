@@ -1,0 +1,8 @@
+services:
+  app:
+    ports:
+      - "127.0.0.1:4328:3000"
+  jobs:
+    environment:
+      TELEGRAM_BOT_TOKEN: ""
+      SMTP_URL: ""

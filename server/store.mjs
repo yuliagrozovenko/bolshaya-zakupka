@@ -300,11 +300,11 @@ export function createStore(directory) {
       VALUES (?, ?, ?, ?, ?)`, telegramId, String(messageId), direction, body.slice(0, 4096), Date.now());
   }
 
-  function takeDelivery() {
+  function takeDelivery(channel) {
     return transaction(() => {
       const now = Date.now();
       const job = get(`SELECT * FROM outbox WHERE state IN ('queued', 'running') AND available_at <= ?
-        ORDER BY available_at, created_at, rowid LIMIT 1`, now);
+        AND (? IS NULL OR channel = ?) ORDER BY available_at, created_at, rowid LIMIT 1`, now, channel ?? null, channel ?? null);
       if (!job) return undefined;
       const lease = randomUUID();
       run("UPDATE outbox SET state = 'running', attempts = attempts + 1, available_at = ?, lease = ? WHERE id = ?",
@@ -313,10 +313,10 @@ export function createStore(directory) {
     });
   }
 
-  function finishDelivery(job, failure = null, permanent = false) {
+  function finishDelivery(job, failure = null, permanent = false, retryAfter = 0) {
     const now = Date.now();
     const state = failure ? (permanent || job.attempts >= 6 ? "failed" : "queued") : "sent";
-    const next = now + Math.min(60 * 60_000, 30_000 * (2 ** (job.attempts - 1)));
+    const next = now + Math.max(retryAfter, Math.min(60 * 60_000, 30_000 * (2 ** (job.attempts - 1))));
     run(`UPDATE outbox SET state = ?, available_at = ?, lease = NULL, sent_at = ?, error = ?
       WHERE id = ? AND lease = ?`, state, next, failure ? null : now, failure, job.id, job.lease);
   }

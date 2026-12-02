@@ -1,0 +1,49 @@
+name: VPS checks
+
+on:
+  push:
+    branches: [vps-telegram-commerce, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  vps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Start the VPS containers with fixtures
+        run: |
+          cp test/container.env .env
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml up -d --build app jobs
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml run --rm --no-deps caddy caddy adapt --adapter caddyfile --config /etc/caddy/Caddyfile > /dev/null
+      - name: Verify the production app and the worker's shared volume
+        run: |
+          node test/vps-http-smoke.mjs
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml exec -T jobs node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { existsSync } from "node:fs";
+            import { runtime } from "./server/config.mjs";
+            import { pdfPath } from "./server/files.mjs";
+            const { store } = runtime();
+            const data = store.snapshot();
+            assert(data.orders.some(order => order.status === "paid" && existsSync(pdfPath(store.directory, order.file_id))));
+            assert(data.deliveries.some(job => job.channel === "email" && job.mode === "file" && job.state === "queued"));
+            store.db.close();
+          '
+      - name: Collect logs and stop test services
+        if: always()
+        run: |
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml logs app jobs || true
+          docker compose -p zakupka-ci -f compose.yaml -f test/container.compose.yaml down --volumes

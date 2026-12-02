@@ -17,4 +17,4 @@ COPY --from=build /app/server ./server
 COPY --from=build /app/worker ./worker
 COPY --from=build /app/next.config.mjs ./next.config.mjs
 USER node
-CMD ["npm", "start"]
+CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"]
