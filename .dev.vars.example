@@ -1,0 +1,9 @@
+# Copy this file to .dev.vars for local settings.
+# Leave checkout disabled when previewing over HTTP.
+# CHECKOUT_MODE=test
+# CHECKOUT_ORIGIN=https://your-test-domain.example
+# YOOKASSA_SHOP_ID=your-test-shop-id
+# YOOKASSA_SECRET_KEY=your-test-secret-key
+# RECEIPT_MODE=seller
+# RECEIPT_VAT_CODE=your-vat-code
+# RECEIPT_SUBJECT=your-payment-subject
