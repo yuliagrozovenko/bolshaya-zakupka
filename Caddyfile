@@ -1,7 +1,7 @@
 {$PUBLIC_HOST} {
 	encode
 	header {
-		Referrer-Policy no-referrer
+		Referrer-Policy strict-origin
 		X-Content-Type-Options nosniff
 	}
 	@admin path /admin

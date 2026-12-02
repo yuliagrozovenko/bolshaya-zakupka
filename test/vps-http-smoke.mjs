@@ -42,10 +42,18 @@ const setup = await post("/admin", new URLSearchParams({
   support: "seller@example.test", termsUrl: `${origin}/terms`,
 }), adminCookie);
 assert.match(setup.headers.get("location") || "", /result=saved/);
-assert.match(await (await fetchPage("/")).text(), /Кошелёк ЮMoney/);
+const storefront = await (await fetchPage("/")).text();
+assert.match(storefront, /Кошелёк ЮMoney/);
+assert.match(storefront, /<meta name="referrer" content="strict-origin"/);
+for (const invalidOrigin of ["null", "https://other.example.test"]) {
+  const denied = await post("/api/checkout", new URLSearchParams({ method: "wallet_card" }), null, { Origin: invalidOrigin });
+  assert.equal(denied.status, 403);
+  assert.equal(usernameCookie(denied, "zakupka_order"), undefined);
+}
 
 const checkout = await post("/api/checkout", new URLSearchParams({ method: "wallet_card", email }));
 assert.equal(checkout.status, 200);
+assert.equal(checkout.headers.get("Referrer-Policy"), "strict-origin");
 const checkoutHtml = await checkout.text();
 assert.match(checkoutHtml, /https:\/\/yoomoney\.ru\/quickpay\/confirm/);
 const label = checkoutHtml.match(/name="label" value="([^"]+)"/)?.[1];
@@ -63,7 +71,9 @@ const canonical = Object.entries(notice).sort().map(([key, value]) => `${key}=${
 const sign = createHmac("sha256", "fixture-wallet-hmac").update(canonical).digest("hex");
 const payment = await post("/api/payments/yoomoney", new URLSearchParams({ ...notice, sign }));
 assert.equal(payment.status, 200);
-assert.match(await (await fetchPage(`/order?order=${buyerKey}`)).text(), /Книга ваша/);
+const paidPage = await (await fetchPage(`/order?order=${buyerKey}`)).text();
+assert.match(paidPage, /Книга ваша/);
+assert.match(paidPage, /<meta name="referrer" content="strict-origin"/);
 
 await uploadPdf(replacement);
 const delivered = await download();

@@ -52,7 +52,8 @@ export const adminReady = (config) => config.adminPassword?.length >= 16 && conf
 export const sameOrigin = (request, config) => request.headers.get("origin") === config.origin;
 export const privateHeaders = {
   "Cache-Control": "private, no-store",
-  "Referrer-Policy": "no-referrer",
+  // Keep the browser's Origin on form POSTs without including the order URL in Referer.
+  "Referrer-Policy": "strict-origin",
   "X-Robots-Tag": "noindex, nofollow",
   "X-Content-Type-Options": "nosniff",
 };
