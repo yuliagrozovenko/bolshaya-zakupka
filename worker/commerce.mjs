@@ -68,11 +68,8 @@ const health = telegram ? setInterval(() => {
   telegram.probe().then(() => store.setProxyHealth(telegram.health())).catch(() => undefined);
 }, 30_000) : null;
 if (telegram) await telegram.probe().then(() => store.setProxyHealth(telegram.health()));
-const loops = [poll()];
+const loops = [poll(), deliver("email")];
 if (telegram) loops.push(deliver("telegram"), configureBot());
-if (config.smtpUrl && config.smtpFrom) loops.push(deliver("email"));
-// Keep the VPS worker alive before its delivery channels have been configured.
-while (!stopping && !telegram && !(config.smtpUrl && config.smtpFrom)) await sleep(1000);
 await Promise.all(loops);
 if (health) clearInterval(health);
 store.db.close();

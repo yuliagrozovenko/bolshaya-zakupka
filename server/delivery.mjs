@@ -3,32 +3,36 @@ import nodemailer from "nodemailer";
 import { pdfPath } from "./files.mjs";
 import { syncKassa } from "./payments.mjs";
 import { welcomeImage } from "./bot-brand.mjs";
+import { bookEmail, mailOptions } from "./mail.mjs";
 
 const day = 86_400_000;
 
 export function deliveryWorker({ store, config, telegram, smtp }) {
-  let mailer = smtp;
-  const mailTransport = () => {
-    if (mailer) return mailer;
-    if (!config.smtpUrl || !config.smtpFrom) throw new Error("Почта пока не настроена");
-    const url = new URL(config.smtpUrl);
-    if (!["smtp:", "smtps:"].includes(url.protocol)) throw new Error("Укажите SMTP-адрес");
+  let transport;
+  const mailTransport = (options) => {
+    if (smtp) return smtp;
+    if (transport?.url === options.url) return transport.mailer;
+    const url = new URL(options.url);
     for (const [option, limit] of Object.entries({ connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000 })) {
       url.searchParams.set(option, String(limit));
     }
-    mailer = nodemailer.createTransport(url.href);
-    return mailer;
+    transport?.mailer.close();
+    transport = { url: options.url, mailer: nodemailer.createTransport(url.href) };
+    return transport.mailer;
   };
   const bookLink = (id, kind, duration) => {
     const token = store.grant(id, kind, duration);
     return `${config.origin}${kind === "buyer" ? "/order" : "/api/download"}?order=${token}`;
   };
-  const mail = (job, subject, text, attachments = []) =>
-    mailTransport().sendMail({ from: config.smtpFrom, to: job.destination, subject, text, attachments,
+  const mail = (options, job, subject, text, attachments = []) =>
+    mailTransport(options).sendMail({ from: options.from, to: job.destination, subject, text, attachments,
       signal: AbortSignal.timeout(55_000),
       messageId: `<${job.id}@${new URL(config.origin).hostname}>` });
 
   return async function deliverOne(channel) {
+    const settings = channel !== "telegram" ? store.settings() : undefined;
+    const options = settings && (mailOptions(config, settings) || (smtp && config.smtpFrom ? { from: config.smtpFrom } : undefined));
+    if (!options && channel === "email") return false;
     const job = store.takeDelivery(channel);
     if (!job) return false;
     try {
@@ -55,7 +59,7 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
         const urls = JSON.parse(job.body).map((id) => store.order(id))
           .filter((order) => order?.email === job.destination && order.status === "paid")
           .map(({ id }) => bookLink(id, "buyer", 90 * day));
-        if (urls.length) await mail(job, "Ваши заказы «Большая закупка»", urls.join("\n\n"));
+        if (urls.length) await mail(options, job, "Ваши заказы «Большая закупка»", urls.join("\n\n"));
       } else if (job.kind === "book") {
         let order = store.order(job.order_id);
         if (order?.provider === "yookassa") {
@@ -73,7 +77,9 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
         const caption = order.test ? "Тестовая оплата подтверждена." : "Ваша книга «Большая закупка»";
         const message = `${caption}\n${link}`;
         if (job.channel === "email") {
-          await mail(job, caption, message, attach ? [{ filename: file.name, path: pdfPath(store.directory, file.id) }] : []);
+          const letter = bookEmail(settings, link, order.test);
+          await mail(options, job, letter.subject, letter.text,
+            attach ? [{ filename: file.name, path: pdfPath(store.directory, file.id) }] : []);
         } else {
           if (!telegram) throw new Error("Telegram пока не настроен");
           const sent = attach

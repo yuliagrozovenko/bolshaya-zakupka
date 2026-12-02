@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS chats (
   body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(telegram_id, message_id, direction)
 );
 CREATE INDEX IF NOT EXISTS chats_recent ON chats(created_at DESC);
+CREATE TABLE IF NOT EXISTS telegram_email_drafts (
+  telegram_id TEXT PRIMARY KEY, id TEXT NOT NULL, stars INTEGER NOT NULL, expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, event TEXT NOT NULL, subject TEXT NOT NULL, created_at INTEGER NOT NULL
 );
@@ -111,6 +114,13 @@ export function createStore(directory) {
 
   function audit(event, subject) {
     run("INSERT INTO audit (event, subject, created_at) VALUES (?, ?, ?)", event, subject, Date.now());
+  }
+
+  function saveMail(value) {
+    transaction(() => {
+      writeSetting("mail", value);
+      audit("email_settings_updated", "SMTP");
+    });
   }
 
   function updateSettings(input) {
@@ -182,13 +192,36 @@ export function createStore(directory) {
     });
   }
 
-  function queueStarsInvoice({ telegramId, test, expectedAmount, updateId, invoiceFor }) {
+  const emailDraft = (telegramId) =>
+    get("SELECT * FROM telegram_email_drafts WHERE telegram_id = ? AND expires_at > ?", telegramId, Date.now());
+  const hasInvoice = (updateId) => Boolean(get("SELECT 1 FROM outbox WHERE dedupe = ?", `invoice:${updateId}`));
+
+  function promptForEmail({ telegramId, stars, updateId, prompt }) {
+    transaction(() => {
+      const dedupe = `reply:${updateId}`;
+      if (hasInvoice(updateId) || get("SELECT 1 FROM outbox WHERE dedupe = ?", dedupe)) return;
+      const id = newToken();
+      const now = Date.now();
+      run("DELETE FROM telegram_email_drafts WHERE expires_at <= ?", now);
+      run(`INSERT INTO telegram_email_drafts (telegram_id, id, stars, expires_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(telegram_id) DO UPDATE SET id = excluded.id, stars = excluded.stars, expires_at = excluded.expires_at`,
+        telegramId, id, stars, now + 15 * 60_000);
+      enqueue({ channel: "telegram", destination: telegramId, kind: "message", body: JSON.stringify(prompt(id)), dedupe });
+    });
+  }
+
+  function queueStarsInvoice({ telegramId, test, expectedAmount, updateId, invoiceFor, email = null, draftId = null }) {
     return transaction(() => {
       const dedupe = `invoice:${updateId}`;
-      if (get("SELECT 1 FROM outbox WHERE dedupe = ?", dedupe)) return;
-      const purchase = insertOrder({ provider: "stars", telegramId, test, expectedAmount });
+      if (hasInvoice(updateId)) return;
+      if (draftId) {
+        const draft = emailDraft(telegramId);
+        if (draft?.id !== draftId || draft.stars !== expectedAmount) return;
+      }
+      const purchase = insertOrder({ provider: "stars", telegramId, test, expectedAmount, email });
       enqueue({ orderId: purchase.id, channel: "telegram", destination: telegramId, kind: "invoice",
         body: JSON.stringify(invoiceFor(purchase)), dedupe });
+      if (draftId) run("DELETE FROM telegram_email_drafts WHERE telegram_id = ?", telegramId);
       return purchase;
     });
   }
@@ -363,8 +396,9 @@ export function createStore(directory) {
   }
 
   return {
-    db, directory, settings, updateSettings, addFile, audit, grant, byToken, order, createOrder, receivePayment,
-    refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat, queueStarsInvoice,
+    db, directory, settings, updateSettings, saveMail, addFile, audit, grant, byToken, order, createOrder, receivePayment,
+    refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat,
+    queueStarsInvoice, hasInvoice, promptForEmail, emailDraft,
     enqueue, takeDelivery, finishDelivery, allow,
     storeRemoteId: (id, remoteId) => run("UPDATE orders SET remote_id = ? WHERE id = ? AND remote_id IS NULL", remoteId, id),
     byRemoteId: (provider, remoteId) => get("SELECT * FROM orders WHERE provider = ? AND remote_id = ?", provider, remoteId),

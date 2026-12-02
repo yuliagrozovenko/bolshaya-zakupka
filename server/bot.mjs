@@ -1,6 +1,7 @@
 import { starsInvoice, starsProof, starsReady } from "./stars.mjs";
-import { StarsQuoteChanged, starsFor, validTelegramId } from "./store.mjs";
+import { StarsQuoteChanged, starsFor, validEmail, validTelegramId } from "./store.mjs";
 import { miniAppUrl } from "./bot-brand.mjs";
+import { mailOptions } from "./mail.mjs";
 
 export async function handleTelegramUpdate(update, { config, store, telegram }) {
   const info = update.pre_checkout_query;
@@ -61,24 +62,47 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   const settings = store.settings();
   const sendSupport = () => send(settings.support ? `Поддержка по оплате: ${settings.support}\nМожете также написать сюда.`
     : "Опишите вопрос об оплате в этом чате.");
+  const skipEmail = (id) => [[{ text: "Без email", callback_data: `skip-email:${id}` }]];
+  const queueInvoice = (amount, email = null, draftId = null) => {
+    if (!starsReady(config, settings)) { send("Оплата пока недоступна."); return; }
+    try {
+      store.queueStarsInvoice({
+        telegramId: sender, test: config.telegramTest, expectedAmount: amount, updateId: update.update_id, email, draftId,
+        invoiceFor: (order) => ({ ...starsInvoice(order), start_parameter: "buy" }),
+      });
+    } catch (error) {
+      if (!(error instanceof StarsQuoteChanged)) throw error;
+      send(`${error.message} Откройте /buy.`);
+    }
+  };
+  if (store.hasInvoice(update.update_id)) return;
   if (click) {
     await telegram.call("answerCallbackQuery", { callback_query_id: click.id }, { timeout: 2500 }).catch(() => undefined);
     const history = /^orders:(\d{1,4})$/.exec(click.data ?? "");
     if (history) { sendOrders(Number(history[1])); return; }
     if (click.data === "support") { sendSupport(); return; }
     if (click.data === "buy") { send("Актуальная цена доступна по /buy."); return; }
+    const skip = /^skip-email:([A-Za-z0-9_-]{32})$/.exec(click.data ?? "");
+    if (skip) {
+      const draft = store.emailDraft(sender);
+      if (draft?.id === skip[1]) queueInvoice(draft.stars, null, draft.id);
+      else send("Эта кнопка устарела. Чтобы начать покупку заново, откройте /buy.");
+      return;
+    }
     const quote = /^buy:([1-9]\d{0,4})$/.exec(click.data ?? "");
     if (!quote) return;
     if (!starsReady(config, settings)) { send("Оплата пока недоступна."); return; }
+    const amount = Number(quote[1]);
+    if (amount !== starsFor(settings)) { send(`${new StarsQuoteChanged().message} Откройте /buy.`); return; }
     if (!store.allow("stars-invoice:" + sender, 8, 600_000)) { send("Попробуйте оформить заказ позже."); return; }
-    try {
-      store.queueStarsInvoice({
-        telegramId: sender, test: config.telegramTest, expectedAmount: Number(quote[1]), updateId: update.update_id,
-        invoiceFor: (order) => ({ ...starsInvoice(order), start_parameter: "buy" }),
+    if (mailOptions(config, settings)) {
+      store.promptForEmail({
+        telegramId: sender, stars: amount, updateId: update.update_id,
+        prompt: (id) => ({ text: "Пришлите email, если хотите получить книгу и на почту. Можно продолжить без email.",
+          reply_markup: { inline_keyboard: skipEmail(id) } }),
       });
-    } catch (error) {
-      if (!(error instanceof StarsQuoteChanged)) throw error;
-      send(`${error.message} Откройте /buy.`);
+    } else {
+      queueInvoice(amount);
     }
     return;
   }
@@ -86,6 +110,18 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
   const text = message?.text?.trim();
   if (!text) {
     if (message?.message_id) store.logChat(sender, message.message_id, "in", "Сообщение с вложением");
+    return;
+  }
+  const draft = !text.startsWith("/") && store.emailDraft(sender);
+  if (draft) {
+    if (!mailOptions(config, settings)) {
+      send("Доставка по email сейчас недоступна. Книга придёт в Telegram.", skipEmail(draft.id));
+    } else if (validEmail(text)) {
+      store.logChat(sender, message.message_id, "in", "Указан email для доставки");
+      queueInvoice(draft.stars, text, draft.id);
+    } else {
+      send("Проверьте адрес электронной почты или продолжите без email.", skipEmail(draft.id));
+    }
     return;
   }
   const [raw, argument] = text.split(/\s+/, 2);

@@ -52,13 +52,21 @@ for (const invalidOrigin of ["null", "https://other.example.test"]) {
 }
 
 const checkout = await post("/api/checkout", new URLSearchParams({ method: "wallet_card", email }));
-assert.equal(checkout.status, 200);
+assert.equal(checkout.status, 303);
 assert.equal(checkout.headers.get("Referrer-Policy"), "strict-origin");
-const checkoutHtml = await checkout.text();
+const buyerKey = usernameCookie(checkout, "zakupka_order");
+assert(buyerKey);
+const checkoutPath = checkout.headers.get("location");
+assert.equal(checkoutPath, `/checkout?order=${buyerKey}&method=wallet_card`);
+const formPage = await fetchPage(checkoutPath);
+assert.equal(formPage.status, 200);
+assert.equal(formPage.headers.get("Referrer-Policy"), "strict-origin");
+const checkoutHtml = await formPage.text();
 assert.match(checkoutHtml, /https:\/\/yoomoney\.ru\/quickpay\/confirm/);
 const label = checkoutHtml.match(/name="label" value="([^"]+)"/)?.[1];
-const buyerKey = usernameCookie(checkout, "zakupka_order");
-assert(label && buyerKey);
+assert(label);
+assert.equal(await (await fetchPage(checkoutPath)).text(), checkoutHtml);
+assert.equal((await fetchPage("/api/checkout")).headers.get("location"), "/order");
 const download = () => fetchPage(`/api/download?order=${buyerKey}`);
 assert.equal((await download()).status, 403);
 
@@ -74,6 +82,7 @@ assert.equal(payment.status, 200);
 const paidPage = await (await fetchPage(`/order?order=${buyerKey}`)).text();
 assert.match(paidPage, /Книга ваша/);
 assert.match(paidPage, /<meta name="referrer" content="strict-origin"/);
+assert.equal((await fetchPage(checkoutPath)).headers.get("location"), `/order?order=${buyerKey}&method=wallet_card`);
 
 await uploadPdf(replacement);
 const delivered = await download();
@@ -99,6 +108,21 @@ const price = await miniState.json();
 assert.equal(price.stars, 400);
 assert.equal(price.rubles, 1000);
 assert.deepEqual(price.orders, []);
+assert.equal(price.emailReady, false);
+
+const smtpPassword = "fixture%secret@smtp";
+const mailSetup = await post("/admin", new URLSearchParams({
+  action: "mail", smtpEnabled: "1", smtpHost: "smtp.example.test", smtpPort: "465", smtpTls: "tls",
+  smtpUser: "seller@example.test", smtpFrom: "seller@example.test", smtpPassword,
+  emailSubject: "Ваша покупка", emailBody: "Вот ссылка на книгу.\r\n{link}",
+}), adminCookie);
+assert.match(mailSetup.headers.get("location") || "", /result=saved#email/);
+const mailAdmin = await (await fetchPage("/admin", { headers: { Cookie: adminCookie } })).text();
+assert.match(mailAdmin, /Ваша покупка/);
+assert(!mailAdmin.includes(smtpPassword));
+assert.match(await (await fetchPage("/")).text(), /Email для доставки книги \(по желанию\)/);
+assert.equal((await (await miniList(initData)).json()).emailReady, true);
+assert.match((await post("/admin", new URLSearchParams({ action: "mail" }), adminCookie)).headers.get("location") || "", /result=saved/);
 initData.set("user", JSON.stringify({ id: userId + 1 }));
 assert.equal((await miniList(initData)).status, 401);
 

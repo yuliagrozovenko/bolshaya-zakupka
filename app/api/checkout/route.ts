@@ -1,8 +1,12 @@
 import { runtime } from "../../../server/config.mjs";
-import { beginKassa, moneyFormFields, webMethods, yooMoneyForm } from "../../../server/payments.mjs";
-import { esc, html, notice, redirect } from "../../../server/http.mjs";
+import { beginKassa, webMethods } from "../../../server/payments.mjs";
+import { notice, redirect } from "../../../server/http.mjs";
 import { privateHeaders, sameOrigin, secure } from "../../../server/security.mjs";
 import { validEmail } from "../../../server/store.mjs";
+
+export function GET() {
+  return redirect("/order");
+}
 
 export async function POST(request: Request) {
   const { config, store } = runtime();
@@ -25,13 +29,7 @@ export async function POST(request: Request) {
     const cookie = { "Set-Cookie": `zakupka_order=${token}; Path=/; Max-Age=2592000; SameSite=Lax; HttpOnly${secure(config)}` };
     if (provider === "yookassa") return redirect(await beginKassa(store, config, order, token), cookie);
 
-    const inputs = Object.entries(moneyFormFields(order, config, token, method)).map(([key, value]) =>
-      `<input type="hidden" name="${esc(key)}" value="${esc(value)}">`).join("");
-    const total = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(order.amount / 100);
-    return html(`<main class="panel"><p class="caption">Большая закупка</p><h1>Оплата книги</h1>
-      <p>К оплате <strong>${total}&nbsp;₽</strong>. Завершите платёж на странице ЮMoney.</p>
-      <form method="post" action="${yooMoneyForm}">${inputs}<button>Продолжить в ЮMoney</button></form>
-      <p><a href="/order?order=${token}">Страница заказа</a></p></main>`, 200, cookie);
+    return redirect("/checkout?" + new URLSearchParams({ order: token, method }), cookie);
   } catch {
     return notice("Не удалось открыть оплату", "Вернитесь к книге и повторите попытку.", "/#buy");
   }

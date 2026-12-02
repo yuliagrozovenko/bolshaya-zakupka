@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { runtime } from "../../server/config.mjs";
-import { syncKassa } from "../../server/payments.mjs";
+import { syncKassa, webMethods } from "../../server/payments.mjs";
+import { mailOptions } from "../../server/mail.mjs";
 import { RefreshOrder } from "./refresh-order";
 
 export const dynamic = "force-dynamic";
@@ -20,10 +21,11 @@ const copy = {
 } as const;
 
 export default async function OrderPage({ searchParams }: {
-  searchParams: Promise<{ order?: string }>;
+  searchParams: Promise<{ order?: string; method?: string }>;
 }) {
   const { config, store } = runtime();
-  const input = (await searchParams).order ?? (await cookies()).get("zakupka_order")?.value;
+  const params = await searchParams;
+  const input = params.order ?? (await cookies()).get("zakupka_order")?.value;
   const token = typeof input === "string" && /^[\w-]{32}$/.test(input) ? input : undefined;
   let order = store.byToken(token, "buyer");
   if (order?.provider === "yookassa" && order.status === "pending") {
@@ -35,7 +37,12 @@ export default async function OrderPage({ searchParams }: {
     : order?.status === "pending" ? (order.expires_at <= Date.now() ? "expired" : "pending") : "missing";
   const [title, body] = copy[status];
   const paid = status === "paid" || status === "test";
-  const support = store.settings().support;
+  const settings = store.settings();
+  const support = settings.support;
+  const emailReady = Boolean(mailOptions(config, settings));
+  const method = params.method === "wallet" ? "wallet" : "wallet_card";
+  const canResume = status === "pending" && order?.provider === "yoomoney"
+    && webMethods(config, settings).some((entry) => entry.name === method);
   return (
     <main className="order-page">
       {status === "pending" && <RefreshOrder />}
@@ -56,8 +63,9 @@ export default async function OrderPage({ searchParams }: {
             </form>
           )}
           {status === "pending" && <a className="text-link" href={`/order?order=${token}`}>Проверить оплату</a>}
+          {canResume && <a className="button button-outline" href={`/checkout?order=${token}&method=${method}`}>Продолжить оплату</a>}
         </div>
-        {paid && !order?.email && config.smtpUrl && config.smtpFrom && (
+        {paid && !order?.email && emailReady && (
           <form className="purchase-form" action="/api/order-email" method="post">
             <input type="hidden" name="order" value={token} />
             <label className="receipt-email">
@@ -67,7 +75,7 @@ export default async function OrderPage({ searchParams }: {
           </form>
         )}
         <div className="order-links">
-          <a className="text-link" href="/recover">Восстановить по email</a>
+          {emailReady && <a className="text-link" href="/recover">Восстановить по email</a>}
           <a className="text-link" href="/#buy">Вернуться к книге</a>
         </div>
       </article>

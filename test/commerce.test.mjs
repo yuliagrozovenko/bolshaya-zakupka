@@ -12,6 +12,7 @@ import { telegramClient } from "../server/telegram.mjs";
 import { handleTelegramBatch, handleTelegramUpdate } from "../server/bot.mjs";
 import { createStarsInvoice } from "../server/stars.mjs";
 import { deliveryWorker } from "../server/delivery.mjs";
+import { mailFormValues, mailOptions, parseMailForm } from "../server/mail.mjs";
 
 const original = Buffer.from("%PDF-1.7\nBooks v1\n%%EOF");
 const replacement = Buffer.from("%PDF-1.7\nBooks v2\n%%EOF");
@@ -135,6 +136,58 @@ test("Telegram purchase history pages keep old paid orders reachable behind newe
   assert(!second.hasMore);
   assert.deepEqual(new Set([...first.orders, ...second.orders].map((order) => order.id)), ids);
   assert(store.telegramOrderPage("813", 0).orders.every((order) => order.status === "paid"));
+});
+
+test("Telegram email is optional and a confirmed purchase sends the configured letter", async (t) => {
+  const { store } = await fixture(t);
+  const mailConfig = { ...config, adminSessionSecret: "fixture-admin-session-secret" };
+  const form = new URLSearchParams({
+    smtpEnabled: "1", smtpHost: "smtp.example.test", smtpPort: "465", smtpTls: "tls",
+    smtpUser: "shop@example.test", smtpFrom: "shop@example.test", smtpPassword: "pa%ss:@word",
+    emailSubject: "Спасибо за покупку", emailBody: "Ваша книга доступна здесь\n{link}\nПриятного чтения!",
+  });
+  store.saveMail(parseMailForm(form, mailConfig, store.settings()));
+  assert(!JSON.stringify(store.settings()).includes("pa%ss:@word"));
+  assert.equal(mailFormValues(mailConfig, store.settings()).hasPassword, true);
+  form.delete("smtpPassword");
+  store.saveMail(parseMailForm(form, mailConfig, store.settings()));
+  assert.equal(decodeURIComponent(new URL(mailOptions(mailConfig, store.settings()).url).password), "pa%ss:@word");
+
+  const context = { store, config: mailConfig, telegram: { call: async () => ({}) } };
+  const click = (id, data, buyer = 813) => handleTelegramUpdate({
+    update_id: id, callback_query: { id: String(id), from: { id: buyer }, data, message: { chat: { id: buyer, type: "private" } } },
+  }, context);
+  const message = (id, text) => handleTelegramUpdate({
+    update_id: id, message: { message_id: id, from: { id: 813 }, chat: { id: 813, type: "private" }, text },
+  }, context);
+  const skipButton = () => `skip-email:${store.emailDraft("813").id}`;
+  await click(1, "buy:400");
+  const skip = skipButton();
+  await click(1, "buy:400");
+  assert.equal(skipButton(), skip);
+  await click(2, skip, 814);
+  await message(3, "invalid@example");
+  assert.equal(store.snapshot().orders.length, 0);
+  await message(4, sampleEmail);
+  await message(4, sampleEmail);
+  await click(5, skip);
+  const [paid] = store.snapshot().orders;
+  assert.equal(paid.email, sampleEmail);
+  assert.equal(store.snapshot().orders.length, 1);
+  await click(6, "buy:400");
+  await click(7, skipButton());
+  assert.equal(store.snapshot().orders.find((order) => order.id !== paid.id).email, null);
+
+  assert(store.approveStars(paid.id, "813", 400, "XTR", "test-checkout"));
+  assert.equal(store.receivePayment({
+    orderId: paid.id, provider: "stars", telegramId: "813", externalId: "test-charge", currency: "XTR", amount: 400,
+  }), "paid");
+  const sent = [];
+  const deliver = deliveryWorker({ store, config: mailConfig, smtp: { sendMail: async (job) => sent.push(job) } });
+  assert(await deliver("email"));
+  assert.equal(sent[0].to, sampleEmail);
+  assert.equal(sent[0].subject, "Спасибо за покупку");
+  assert.match(sent[0].text, /Ваша книга доступна здесь\nhttps:\/\/shop\.example\.test\/order\?order=\w+\nПриятного чтения!/);
 });
 
 test("manual redelivery and email recovery use the stored buyer and book version", async (t) => {

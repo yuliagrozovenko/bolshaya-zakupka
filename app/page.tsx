@@ -1,4 +1,5 @@
 import { runtime } from "../server/config.mjs";
+import { mailOptions } from "../server/mail.mjs";
 import { webMethods } from "../server/payments.mjs";
 import { menu } from "./menu";
 
@@ -9,7 +10,7 @@ export default async function Home() {
   const settings = store.settings();
   const methods = webMethods(config, settings);
   const defaultMethod = methods.find((method) => method.name === "wallet_card")?.name ?? methods[0]?.name;
-  const mailReady = Boolean(config.smtpUrl && config.smtpFrom);
+  const mailReady = Boolean(mailOptions(config, settings));
   const receiptEmail = config.receiptMode === "yookassa" && methods.some((method) => method.name === "card");
   const price = new Intl.NumberFormat("ru-RU").format(settings.rubles) + "\u00a0₽";
 
@@ -129,12 +130,14 @@ export default async function Home() {
             <div className="purchase-copy">
               <p className="eyebrow">PDF · 16 страниц</p>
               <h2 id="purchase-title">Купить книгу</h2>
-              <p>После оплаты откроется страница скачивания.{mailReady && " Чтобы получить ссылку на книгу и восстановить доступ позже, укажите email."}</p>
+              <p>После оплаты откроется страница скачивания.{mailReady
+                ? " Чтобы получить ссылку на книгу и восстановить доступ позже, укажите email."
+                : " Доставка по email пока недоступна."}</p>
               <strong className="price">{price}</strong>
               {methods.length > 0 && <form className="purchase-form" action="/api/checkout" method="post">
                 {(mailReady || receiptEmail) && (
                   <label className="receipt-email">
-                    <span>{mailReady ? "Email для доставки" : "Email для чека"}</span>
+                    <span>{mailReady ? "Email для доставки книги (по желанию)" : "Email для чека"}</span>
                     {receiptEmail && <span>При оплате через ЮKassa email обязателен для чека.</span>}
                     <input type="email" name="email" autoComplete="email" maxLength={254} />
                   </label>

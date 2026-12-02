@@ -3,6 +3,7 @@ import { maxPdfBytes, uploadPdf } from "./files.mjs";
 import { esc, html, redirect } from "./http.mjs";
 import { adminReady, authorized, equal, privateHeaders, sameOrigin, secure, sessionCookie } from "./security.mjs";
 import { orderIdValid, starsFor, validTelegramId } from "./store.mjs";
+import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
 
 const date = (timestamp) => timestamp ? new Date(timestamp).toLocaleString("ru-RU") : "—";
 const statusNames = { pending: "Ожидает", paid: "Оплачен", refunded: "Возврат", review: "На проверку",
@@ -12,6 +13,7 @@ const providers = { yoomoney: "ЮMoney", yookassa: "ЮKassa", stars: "Telegram S
 const providerName = (name) => providers[name] || name;
 const eventNames = {
   settings_updated: "Настройки обновлены",
+  email_settings_updated: "Настройки почты обновлены",
   file_replaced: "PDF заменён",
   telegram_terms_accepted: "Условия покупки приняты в Telegram",
   payment_refunded: "Возврат платежа",
@@ -56,13 +58,14 @@ function renderOrder(order, settings) {
     </form></div></details>`;
 }
 
-function dashboard(store, page, feedback) {
+function dashboard(store, config, page, feedback) {
   const data = store.snapshot((page - 1) * 50);
   const settings = store.settings();
   const stars = starsFor(settings);
   const active = settings.fileId ? store.file(settings.fileId) : undefined;
   const next = Object.values(data).some((items) => items.length === 50);
   const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs ?? "—", proxy.failures]);
+  const mail = mailFormValues(config, settings);
   return html(`<main class="dashboard">
     <header class="bar"><div><p class="caption">Большая закупка</p><h1>Панель продавца</h1></div>
     <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
@@ -90,6 +93,24 @@ function dashboard(store, page, feedback) {
       <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
       <label>HTTPS-ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
       </div><p>${stars ? `Цена книги в Telegram — ${price(stars, "XTR")}.` : "Цена книги в Telegram ещё не задана."}</p><button>Сохранить настройки</button></form>
+      <h3 id="email">Почта для отправки книги</h3>
+      <p>${mailOptions(config, settings) ? `Адрес отправителя: ${esc(mail.from)}` : "Доставка по email выключена."}</p>
+      <form method="post">${action("mail")}
+        <label class="inline"><input name="smtpEnabled" type="checkbox" value="1"${mail.enabled ? " checked" : ""}> Включить отправку по email</label>
+        <div class="fields">
+          <label>SMTP-сервер<input name="smtpHost" value="${esc(mail.host)}" placeholder="smtp.example.ru" maxlength="253"></label>
+          <label>Порт<input name="smtpPort" type="number" min="1" max="65535" value="${esc(mail.port)}"></label>
+          <label>Шифрование<select name="smtpTls"><option value="tls"${mail.tls === "tls" ? " selected" : ""}>TLS</option><option value="starttls"${mail.tls === "starttls" ? " selected" : ""}>STARTTLS</option></select></label>
+          <label>Логин<input name="smtpUser" value="${esc(mail.user)}" autocomplete="off" maxlength="254"></label>
+          <label>Пароль приложения<input name="smtpPassword" type="password" autocomplete="new-password" maxlength="512">
+            ${mail.hasPassword ? '<span class="field-hint">Оставьте пустым, чтобы сохранить пароль.</span>' : ""}</label>
+          <label>Адрес отправителя<input name="smtpFrom" type="email" value="${esc(mail.from)}" maxlength="254"></label>
+        </div>
+        <label>Тема письма покупателю<input name="emailSubject" value="${esc(mail.subject)}" maxlength="150"></label>
+        <label>Текст письма после оплаты<textarea name="emailBody" rows="5" maxlength="4000">${esc(mail.body)}</textarea></label>
+        <p class="field-hint">На месте {link} появится защищённая ссылка на заказ.</p>
+        <button>Сохранить настройки почты</button>
+      </form>
       <h3>Файл для новых заказов</h3><p>${active ? esc(active.name) + " · " + esc(date(active.created_at)) : "Файл ещё не загружен."}</p>
       <form method="post" enctype="multipart/form-data">${action("upload")}
         <label>Загрузить PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
@@ -114,7 +135,7 @@ export function adminGet(request) {
   if (!authorized(request, config)) return login();
   const params = new URL(request.url).searchParams;
   const page = Math.max(1, Math.min(20_000, Math.floor(Number(params.get("page"))) || 1));
-  return dashboard(store, page, messages[params.get("result")]);
+  return dashboard(store, config, page, messages[params.get("result")]);
 }
 
 export async function adminPost(request) {
@@ -142,6 +163,14 @@ export async function adminPost(request) {
     if (verb === "logout") return redirect("/admin", {
       "Set-Cookie": `zakupka_admin=; Max-Age=0; Path=/admin; HttpOnly; SameSite=Strict${secure(config)}`,
     });
+    if (verb === "mail") {
+      try {
+        store.saveMail(parseMailForm(form, config, store.settings()));
+        return back("saved", "#email");
+      } catch {
+        return back("invalid", "#email");
+      }
+    }
     if (verb === "settings") {
       store.updateSettings({ rubles: Number(form.get("rubles")), starKopeks: Number(form.get("starKopeks")),
         support: String(form.get("support") || "").trim(), termsUrl: String(form.get("termsUrl") || "").trim(),
