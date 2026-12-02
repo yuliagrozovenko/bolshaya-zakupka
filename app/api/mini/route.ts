@@ -42,9 +42,9 @@ export async function POST(request: Request) {
     }
     try {
       telegram ??= telegramClient(config);
-      const { invoice } = createStarsInvoice(store, config, user.id, email || null, body.expectedStars);
+      const { order, invoice } = createStarsInvoice(store, config, user.id, email || null, body.expectedStars);
       const invoiceUrl = await telegram.call("createInvoiceLink", invoice);
-      return json({ invoiceUrl });
+      return json({ invoiceUrl, orderId: order.id });
     } catch (error) {
       if (error instanceof StarsQuoteChanged) return json({ message: error.message }, 409);
       return json({ message: "Сейчас Telegram не открыл оплату. Повторите попытку." }, 502);

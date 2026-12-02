@@ -16,7 +16,7 @@ const copy = {
   test: ["Тестовая оплата подтверждена", "По кнопке можно скачать тестовый файл."],
   pending: ["Ждём подтверждения оплаты", "Когда платёж подтвердится, на этой странице появится кнопка скачивания."],
   refunded: ["Платёж возвращён", "Скачивание по этому заказу закрыто."],
-  missing: ["Заказ не найден", "Откройте ссылку из письма или восстановите доступ по email."],
+  missing: ["Заказ не найден", "Откройте сохранённую ссылку на заказ."],
   expired: ["Платёж пока не найден", "Если деньги были списаны, сохраните ссылку на заказ и свяжитесь с продавцом."],
 } as const;
 
@@ -49,7 +49,7 @@ export default async function OrderPage({ searchParams }: {
       <article className="order-card" aria-live="polite">
         <p className="eyebrow">Большая закупка</p>
         <h1>{title}</h1>
-        <p>{body}</p>
+        <p>{status === "missing" && emailReady ? "Откройте ссылку из письма или восстановите доступ по email." : body}</p>
         {support && status === "expired" && <p>{support}</p>}
         <div className="order-top-actions">
           {paid && <a className="button button-primary" href={`/api/download?order=${token}`} download>

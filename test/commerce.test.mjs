@@ -187,7 +187,11 @@ test("Telegram email is optional and a confirmed purchase sends the configured l
   assert(await deliver("email"));
   assert.equal(sent[0].to, sampleEmail);
   assert.equal(sent[0].subject, "Спасибо за покупку");
-  assert.match(sent[0].text, /Ваша книга доступна здесь\nhttps:\/\/shop\.example\.test\/order\?order=\w+\nПриятного чтения!/);
+  const [, link] = sent[0].text.split("\n");
+  const url = new URL(link);
+  assert.equal(url.origin + url.pathname, "https://shop.example.test/order");
+  assert.equal(store.byToken(url.searchParams.get("order"), "buyer")?.id, paid.id);
+  assert.equal(sent[0].text, `Ваша книга доступна здесь\n${link}\nПриятного чтения!`);
 });
 
 test("manual redelivery and email recovery use the stored buyer and book version", async (t) => {

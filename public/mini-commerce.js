@@ -7,11 +7,14 @@ const terms = document.getElementById("terms");
 const refresh = document.getElementById("refresh");
 const orderPages = document.getElementById("order-pages");
 const sitePrice = document.getElementById("site-price");
+const shop = document.getElementById("shop");
+const openBot = document.getElementById("open-bot");
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 let currentPage = 0;
 let expectedStars = 0;
 let paying = false;
 let listRequest = 0;
+let awaitingOrder;
 
 async function api(action, values = {}) {
   if (!webapp?.initData) throw new Error("Откройте приложение через Telegram.");
@@ -21,7 +24,13 @@ async function api(action, values = {}) {
     body: JSON.stringify({ action, initData: webapp.initData, ...values }),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.message);
+  if (!response.ok) {
+    if (response.status === 401) {
+      shop.hidden = true;
+      if (openBot) openBot.hidden = false;
+    }
+    throw new Error(data.message);
+  }
   return data;
 }
 
@@ -42,6 +51,9 @@ async function list(page = currentPage) {
   const request = ++listRequest;
   const data = await api("list", { page });
   if (request !== listRequest) return;
+  if (shop.hidden) status.textContent = "";
+  shop.hidden = false;
+  if (openBot) openBot.hidden = true;
   currentPage = data.page;
   expectedStars = data.stars;
   terms.hidden = !data.termsUrl;
@@ -51,8 +63,15 @@ async function list(page = currentPage) {
   pay.textContent = data.ready ? `Оплатить ${number.format(data.stars)} Stars` : "Оплата пока недоступна";
   sitePrice.hidden = !data.ready;
   sitePrice.textContent = data.ready ? `Цена на сайте · ${number.format(data.rubles)} ₽` : "";
-  form.elements.email.disabled = !data.emailReady;
-  form.elements.email.closest("label").hidden = !data.emailReady;
+  form.elements.email.disabled = !data.ready || !data.emailReady;
+  form.elements.email.closest("label").hidden = form.elements.email.disabled;
+  form.elements.accepted.disabled = !data.ready;
+  form.elements.accepted.closest("label").hidden = !data.ready;
+  const confirmed = data.orders.find((order) => order.id === awaitingOrder && order.status !== "pending");
+  if (confirmed) {
+    status.textContent = confirmed.status === "paid" ? "Оплата подтверждена. Книга в списке покупок." : "Платёж возвращён.";
+    awaitingOrder = undefined;
+  }
   orders.replaceChildren();
   orderPages.replaceChildren();
   if (data.page > 0) orderPages.append(button("Новее", () => list(data.page - 1)));
@@ -119,15 +138,21 @@ form.addEventListener("submit", async (event) => {
   pay.disabled = true;
   status.textContent = "";
   try {
-    const { invoiceUrl } = await api("buy", { expectedStars, email: form.elements.email.value, accepted: form.elements.accepted.checked });
+    const { invoiceUrl, orderId } = await api("buy", {
+      expectedStars, email: form.elements.email.disabled ? "" : form.elements.email.value, accepted: form.elements.accepted.checked,
+    });
     webapp.openInvoice(invoiceUrl, async (result) => {
       paying = false;
       currentPage = 0;
-      status.textContent = result === "paid" || result === "pending"
+      const checking = result === "paid" || result === "pending";
+      if (checking) awaitingOrder = orderId;
+      status.textContent = checking
         ? "Проверяем оплату. Книга появится в списке покупок." : "Платёж не завершён.";
       await refreshOrders();
-      if (result === "paid" || result === "pending") {
-        for (const delay of [2000, 5000, 10_000]) setTimeout(refreshOrders, delay);
+      if (awaitingOrder === orderId) {
+        for (const delay of [2000, 5000, 10_000]) {
+          setTimeout(() => { if (awaitingOrder === orderId) void refreshOrders(); }, delay);
+        }
       }
     });
   } catch (error) {
@@ -137,5 +162,10 @@ form.addEventListener("submit", async (event) => {
   }
 });
 refresh.addEventListener("click", () => void refreshOrders());
-webapp?.ready();
-void refreshOrders();
+if (webapp?.initData) {
+  webapp.ready();
+  void refreshOrders();
+} else {
+  status.textContent = "Откройте приложение через Telegram.";
+  if (openBot) openBot.hidden = false;
+}
