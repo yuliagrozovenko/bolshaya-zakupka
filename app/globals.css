@@ -191,8 +191,11 @@ details[open] .details-toggle::after { transform: rotate(0deg); }
 
 @media (max-width: 375px) {
   .shell { width: calc(100% - 32px); }
+  .top-inner { gap: 4px; }
+  .top .brand { font-size: .875rem; }
   .brand::before { display: none; }
-  .header-buy { padding-inline: 12px; }
+  .mobile-nav summary { padding-inline: 4px; }
+  .header-buy { padding-inline: 10px; }
   .story div { padding: 12px; }
 }
 
