@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Большая закупка — книга домашних заготовок",
   description: "Около 20 заготовок и 2–3 недели свободы от кухни. Рецепты, меню и список продуктов в одной электронной книге.",
-  icons: { icon: "/media/icon.png" },
+  icons: { icon: "/media/cover.webp" },
 };
 
 export default function RootLayout({
@@ -14,7 +14,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ru">
-      <head><link rel="stylesheet" href="/fonts/fonts.css" /></head>
+      <head>
+        <link rel="stylesheet" href="/fonts/fonts.css" />
+        <link rel="stylesheet" href="/site-tokens.css" />
+      </head>
       <body>{children}</body>
     </html>
   );

@@ -107,7 +107,7 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     const price = starsFor(settings);
     if (settings.termsUrl && starsReady(config, settings)) keyboard.push(
       [{ text: "Условия покупки", url: settings.termsUrl }],
-      [{ text: `Принять условия и купить за ${price} ⭐`, callback_data: `buy:${price}` }],
+      [{ text: `Принять условия и купить за ${price} Stars`, callback_data: `buy:${price}` }],
     );
     if (config.origin.startsWith("https://")) keyboard.push([{ text: "Открыть книгу в Mini App", web_app: { url: `${config.origin}/mini` } }]);
     send(`Электронная книга «Большая закупка».\nВаши покупки доступны по /orders.`, keyboard.length ? keyboard : undefined);

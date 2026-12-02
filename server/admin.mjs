@@ -8,15 +8,29 @@ const date = (timestamp) => timestamp ? new Date(timestamp).toLocaleString("ru-R
 const statusNames = { pending: "Ожидает", paid: "Оплачен", refunded: "Возврат", review: "На проверку",
   queued: "В очереди", running: "Отправляется", sent: "Отправлено", failed: "Ошибка" };
 const state = (name) => statusNames[name] || name;
+const providers = { yoomoney: "ЮMoney", yookassa: "ЮKassa", stars: "Telegram Stars" };
+const providerName = (name) => providers[name] || name;
+const eventNames = {
+  settings_updated: "Настройки обновлены",
+  file_replaced: "PDF заменён",
+  telegram_terms_accepted: "Условия покупки приняты в Telegram",
+  payment_refunded: "Возврат платежа",
+  delivery_requested: "Запрошена доставка",
+  order_reviewed: "Сохранена заметка о заказе",
+  admin_reply: "Ответ покупателю",
+};
 const hidden = (name, value) => `<input type="hidden" name="${name}" value="${esc(value)}">`;
 const action = (value) => hidden("action", value);
 const empty = "<p>Записей пока нет.</p>";
 const channelLabel = (channel) => channel === "email" ? "Email" : "Telegram";
-const price = (amount, currency) => currency === "RUB" ? `${(amount / 100).toLocaleString("ru-RU")} ₽` : `${amount} ⭐`;
+const price = (amount, currency) => currency === "RUB"
+  ? `${(amount / 100).toLocaleString("ru-RU")} ₽`
+  : `${amount.toLocaleString("ru-RU")} Stars`;
 const modeOptions = (active) => ["link", "file"].map((item) =>
   `<option value="${item}"${active === item ? " selected" : ""}>${item === "link" ? "Ссылка" : "PDF-файл"}</option>`).join("");
-const table = (labels, rows) => rows.length
-  ? `<div class="table-wrap"><table><thead><tr>${labels.map((value) => `<th scope="col">${esc(value)}</th>`).join("")}</tr></thead>
+const table = (key, labels, rows) => rows.length
+  ? `<div class="table-wrap" data-table="${key}" role="region" aria-labelledby="${key}-heading" tabindex="0">
+    <table><thead><tr>${labels.map((value) => `<th scope="col">${esc(value)}</th>`).join("")}</tr></thead>
     <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
   : empty;
 
@@ -31,20 +45,21 @@ function renderOrder(order, settings) {
   const chips = [order.email, order.telegram_id ? `Telegram ${order.telegram_id}` : ""].filter(Boolean).join(" · ");
   const send = (channel) => `<form method="post" class="inline">${action("send")}${hidden("id", order.id)}${hidden("channel", channel)}
     <label>${channelLabel(channel)}<select name="mode">${modeOptions(settings[channel === "email" ? "emailMode" : "telegramMode"])}</select></label>
-    <button>Отправить</button></form>`;
+    <button class="secondary">Отправить</button></form>`;
   return `<details class="record"><summary><strong>${esc(price(order.amount, order.currency))}</strong> · ${esc(state(order.status))}
-    ${order.test ? " · тест" : ""} · ${esc(order.provider)}<small>${esc(date(order.created_at))} · ${esc(chips || "Без контакта")}</small></summary>
-    <p class="mono">${esc(order.id)}</p><p>Версия PDF <span class="mono">${esc(order.file_id)}</span></p>
+    ${order.test ? " · Тест" : ""} · ${esc(providerName(order.provider))}<small>${esc(date(order.created_at))} · ${esc(chips || "Без контакта")}</small></summary>
+    <div class="record-body"><p>Заказ <span class="mono">${esc(order.id)}</span></p><p>Версия PDF <span class="mono">${esc(order.file_id)}</span></p>
     ${order.status === "paid" && order.email ? send("email") : ""}
     ${order.status === "paid" && order.telegram_id ? send("telegram") : ""}
     <form method="post">${action("note")}${hidden("id", order.id)}<label>Заметка о проверке
       <textarea name="note" rows="2" maxlength="2000">${esc(order.note)}</textarea></label><button class="secondary">Сохранить заметку</button>
-    </form></details>`;
+    </form></div></details>`;
 }
 
 function dashboard(store, page, feedback) {
   const data = store.snapshot((page - 1) * 50);
   const settings = store.settings();
+  const stars = starsFor(settings);
   const active = settings.fileId ? store.file(settings.fileId) : undefined;
   const next = Object.values(data).some((items) => items.length === 50);
   const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs ?? "—", proxy.failures]);
@@ -55,14 +70,14 @@ function dashboard(store, page, feedback) {
       <a href="#delivery">Доставка</a><a href="#config">Настройки</a></nav>
     ${feedback ? `<p class="feedback" role="status">${esc(feedback)}</p>` : ""}
     <section id="orders"><h2>Заказы</h2>${data.orders.length ? data.orders.map((order) => renderOrder(order, settings)).join("") : empty}</section>
-    <section id="payments"><h2>История платежей</h2>${table(["Дата", "Провайдер", "Сумма", "Статус", "Операция", "Заказ"],
-      data.payments.map((item) => [date(item.recorded_at), item.provider, price(item.amount, item.currency), state(item.status), item.external_id, item.order_id]))}</section>
-    <section id="messages"><h2>История чатов</h2>${table(["Дата", "Telegram ID", "От кого", "Сообщение"],
+    <section id="payments"><h2 id="payments-heading">История платежей</h2>${table("payments", ["Дата", "Провайдер", "Сумма", "Статус", "Операция", "Заказ"],
+      data.payments.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), state(item.status), item.external_id, item.order_id]))}</section>
+    <section id="messages"><h2 id="messages-heading">История чатов</h2>${table("messages", ["Дата", "Telegram ID", "От кого", "Сообщение"],
       data.chats.map((item) => [date(item.created_at), item.telegram_id, item.direction === "in" ? "Покупатель" : "Магазин", item.body]))}
       ${data.chats.length ? `<form method="post">${action("reply")}<label>Telegram ID из истории<input name="chat" inputmode="numeric" required></label>
         <label>Ответ<textarea name="text" rows="2" maxlength="2000" required></textarea></label><button>Отправить ответ</button></form>` : ""}
     </section>
-    <section id="delivery"><h2>История доставки</h2>${table(["Дата", "Куда", "Получатель", "Статус", "Попытки", "Ошибка"],
+    <section id="delivery"><h2 id="delivery-heading">История доставки</h2>${table("delivery", ["Дата", "Куда", "Получатель", "Статус", "Попытки", "Ошибка"],
       data.deliveries.map((item) => [date(item.created_at), channelLabel(item.channel), item.destination, state(item.state), item.attempts, item.error]))}</section>
     <div class="bar">${page > 1 ? `<a href="?page=${page - 1}">Новее</a>` : "<span></span>"}
       <span>Страница ${page}</span>${next ? `<a href="?page=${page + 1}">Старее</a>` : "<span></span>"}</div>
@@ -74,14 +89,14 @@ function dashboard(store, page, feedback) {
       <label>Telegram по умолчанию<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
       <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
       <label>HTTPS-ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
-      </div><p>Цена книги в Telegram сейчас ${starsFor(settings) || "не задана"} ⭐.</p><button>Сохранить настройки</button></form>
+      </div><p>${stars ? `Цена книги в Telegram — ${price(stars, "XTR")}.` : "Цена книги в Telegram ещё не задана."}</p><button>Сохранить настройки</button></form>
       <h3>Файл для новых заказов</h3><p>${active ? esc(active.name) + " · " + esc(date(active.created_at)) : "Файл ещё не загружен."}</p>
       <form method="post" enctype="multipart/form-data">${action("upload")}
         <label>Загрузить PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
         <button>Заменить файл</button></form>
-      <h3>Прокси Telegram</h3>${table(["Маршрут", "Задержка, мс", "Последовательных ошибок"], proxyRows)}
-      <h3>Действия в панели</h3>${table(["Дата", "Действие", "Объект"],
-        data.audit.map((item) => [date(item.created_at), item.event, item.subject]))}
+      <h3 id="proxy-heading">Прокси Telegram</h3>${table("proxy", ["Маршрут", "Задержка, мс", "Ошибок подряд"], proxyRows)}
+      <h3 id="audit-heading">Журнал событий</h3>${table("audit", ["Дата", "Действие", "Объект"],
+        data.audit.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]))}
     </section>
   </main>`);
 }

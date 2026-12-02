@@ -27,7 +27,9 @@ export async function POST(request: Request) {
 
     const inputs = Object.entries(moneyFormFields(order, config, token, method)).map(([key, value]) =>
       `<input type="hidden" name="${esc(key)}" value="${esc(value)}">`).join("");
-    return html(`<main class="panel"><h1>Оплата книги</h1><p>К оплате ${order.amount / 100} ₽.</p>
+    const total = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(order.amount / 100);
+    return html(`<main class="panel"><p class="caption">Большая закупка</p><h1>Оплата книги</h1>
+      <p>К оплате <strong>${total}&nbsp;₽</strong>. Завершите платёж на странице ЮMoney.</p>
       <form method="post" action="${yooMoneyForm}">${inputs}<button>Продолжить в ЮMoney</button></form>
       <p><a href="/order?order=${token}">Страница заказа</a></p></main>`, 200, cookie);
   } catch {

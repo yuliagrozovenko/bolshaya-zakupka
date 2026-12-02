@@ -8,6 +8,9 @@ export default async function Home() {
   const { config, store } = runtime();
   const settings = store.settings();
   const methods = webMethods(config, settings);
+  const defaultMethod = methods.find((method) => method.name === "wallet_card")?.name ?? methods[0]?.name;
+  const mailReady = Boolean(config.smtpUrl && config.smtpFrom);
+  const receiptEmail = config.receiptMode === "yookassa" && methods.some((method) => method.name === "card");
   const price = new Intl.NumberFormat("ru-RU").format(settings.rubles) + "\u00a0₽";
 
   return (
@@ -16,26 +19,33 @@ export default async function Home() {
       <header className="top">
         <div className="shell top-inner">
           <a className="brand" href="#" aria-label="Большая закупка. На главную">
-            <span className="brand-mark" aria-hidden="true">✦</span> Большая закупка
+            Большая закупка
           </a>
-          <nav aria-label="Разделы страницы">
-            <a href="#inside">Что внутри</a>
+          <nav className="desktop-nav" aria-label="Разделы книги">
+            <a href="#inside">Что в книге</a>
             <a href="#menu">Меню</a>
           </nav>
-          <a className="button button-outline" href="#buy">Купить книгу</a>
+          <details className="mobile-nav">
+            <summary>Разделы</summary>
+            <nav aria-label="Разделы книги">
+              <a href="#inside">Что в книге</a>
+              <a href="#menu">Меню</a>
+            </nav>
+          </details>
+          <a className="button button-outline header-buy" href="#buy" aria-label="Купить книгу">Купить</a>
         </div>
       </header>
 
       <main id="main">
         <section className="hero shell" aria-labelledby="book-title">
           <div className="hero-copy">
-            <p className="eyebrow hero-label"><span aria-hidden="true"></span> Электронная книга рецептов</p>
-            <h1 id="book-title">Большая <em>закупка</em></h1>
-            <p className="hero-lead">Около 20 заготовок и 2–3 недели свободы от кухни.</p>
-            <p className="hero-description">Выделите два дня по 3–4 часа на готовку без суеты. Потом собирайте обеды и ужины за 10 минут.</p>
+            <p className="eyebrow">Кулинарная книга в PDF</p>
+            <h1 id="book-title">Большая <span>закупка</span></h1>
+            <p className="hero-lead">Домашние заготовки на 2–3 недели</p>
+            <p className="hero-description">Выделите два дня по 3–4 часа на готовку впрок. Потом собирайте обеды и ужины за 10 минут.</p>
             <div className="hero-actions">
               <a className="button button-primary" href="#buy">Купить книгу <span className="button-divider"></span> {price}</a>
-              <a className="text-link" href="#inside">Заглянуть внутрь</a>
+              <a className="text-link" href="#inside">Что в книге</a>
             </div>
           </div>
           <figure className="hero-photo">
@@ -54,8 +64,7 @@ export default async function Home() {
         <section id="inside" className="shell section inside">
           <div className="inside-top">
             <div>
-              <p className="eyebrow">Что внутри</p>
-              <h2>Готовьте впрок.<br /><em>Освободите будни.</em></h2>
+              <h2>Меню и рецепты для заготовок</h2>
             </div>
             <div className="inside-intro">
               <p>Меню из творога, курицы, говядины и фарша. К нему прилагаются список продуктов, рецепты и советы, как организовать работу и использовать духовку и другую технику, чтобы освободить руки.</p>
@@ -83,9 +92,8 @@ export default async function Home() {
         <section id="menu" className="menu-section section">
           <div className="shell menu-layout">
             <div>
-              <p className="eyebrow">Пример закупки</p>
-              <h2>Что получилось<br /> <em>из одной закупки</em></h2>
-              <p className="menu-intro">Завтраки, обеды и ужины на 2–3 недели. Откройте список, чтобы посмотреть, сколько получилось каждого блюда.</p>
+              <h2>Что получилось из одной закупки</h2>
+              <p className="menu-intro">Завтраки, обеды и ужины на 2–3 недели. Откройте раздел, чтобы посмотреть блюда и количество порций.</p>
               <aside className="budget" aria-label="Расходы на продукты">
                 <span>≈20 000 ₽</span>
                 <p>На продукты в этой закупке. Аналогичные полуфабрикаты и готовая еда обошлись бы на 15–20 тыс. ₽ дороже по оценке автора.</p>
@@ -119,30 +127,36 @@ export default async function Home() {
               <img src="/media/cover.webp" height="750" width="530" alt="Обложка кулинарной книги «Большая закупка»" />
             </div>
             <div className="purchase-copy">
-              <p className="eyebrow">Электронная книга · PDF · 16 страниц</p>
-              <h2 id="purchase-title">Большая <em>закупка</em></h2>
-              <p>Рецепты, меню и список продуктов для домашних заготовок. После подтверждения оплаты здесь откроется скачивание PDF.</p>
+              <p className="eyebrow">PDF · 16 страниц</p>
+              <h2 id="purchase-title">Купить книгу</h2>
+              <p>После оплаты откроется страница скачивания.{mailReady && " Чтобы получить ссылку на книгу и восстановить доступ позже, укажите email."}</p>
               <strong className="price">{price}</strong>
-              <form className="purchase-form" action="/api/checkout" method="post">
-                {methods.length > 0 && (config.smtpUrl && config.smtpFrom
-                  || (config.receiptMode === "yookassa" && methods.some((method) => method.name === "card"))) && (
+              {methods.length > 0 && <form className="purchase-form" action="/api/checkout" method="post">
+                {(mailReady || receiptEmail) && (
                   <label className="receipt-email">
-                    <span>{config.smtpUrl ? "Email для книги и восстановления доступа" : "Email для чека ЮKassa"}</span>
+                    <span>{mailReady ? "Email для доставки" : "Email для чека"}</span>
+                    {receiptEmail && <span>При оплате через ЮKassa email обязателен для чека.</span>}
                     <input type="email" name="email" autoComplete="email" maxLength={254} />
                   </label>
                 )}
-                {methods.map(method => <button key={method.name} className="button button-primary"
-                  type="submit" name="method" value={method.name}>{method.label}</button>)}
-              </form>
-              {!methods.length && <p className="payment-note">Онлайн-оплата пока недоступна.</p>}
-              <a className="text-link resume-link" href="/order">Проверить последний заказ</a>
+                <fieldset className="payment-methods">
+                  <legend>Способ оплаты</legend>
+                  {methods.map(method => <label key={method.name}>
+                    <input type="radio" name="method" value={method.name} defaultChecked={defaultMethod === method.name} />
+                    <span>{method.label}</span>
+                  </label>)}
+                </fieldset>
+                <button className="button button-primary" type="submit">Перейти к оплате</button>
+              </form>}
+              {!methods.length && <p className="payment-note">Онлайн-оплата пока недоступна</p>}
+              <a className="text-link resume-link" href="/order">Открыть последний заказ</a>
             </div>
           </div>
         </section>
       </main>
       <footer className="footer">
         <div className="shell">
-          <a className="brand" href="#"><span className="brand-mark" aria-hidden="true">✦</span> Большая закупка</a>
+          <a className="brand" href="#">Большая закупка</a>
           <span>Кулинарная книга в PDF</span>
         </div>
       </footer>

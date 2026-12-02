@@ -12,9 +12,9 @@ export const metadata: Metadata = {
 };
 
 const copy = {
-  paid: ["Книга ваша", "Оплата подтверждена. Скачайте PDF и сохраните его на устройстве."],
+  paid: ["Книга ваша", "Оплата подтверждена. PDF можно скачать сейчас или вернуться по ссылке на этот заказ."],
   test: ["Тестовая оплата подтверждена", "По кнопке можно скачать тестовый файл."],
-  pending: ["Ждём подтверждения", "Если вы уже оплатили заказ, дождитесь подтверждения. Страница обновится автоматически."],
+  pending: ["Ждём подтверждения оплаты", "Когда платёж подтвердится, на этой странице появится кнопка скачивания."],
   refunded: ["Платёж возвращён", "Скачивание по этому заказу закрыто."],
   missing: ["Заказ не найден", "Откройте ссылку из письма или восстановите доступ по email."],
   expired: ["Платёж пока не найден", "Если деньги были списаны, сохраните ссылку на заказ и свяжитесь с продавцом."],
@@ -45,16 +45,7 @@ export default async function OrderPage({ searchParams }: {
         <h1>{title}</h1>
         <p>{body}</p>
         {support && status === "expired" && <p>{support}</p>}
-        {paid && !order?.email && config.smtpUrl && config.smtpFrom && (
-          <form className="purchase-form" action="/api/order-email" method="post">
-            <input type="hidden" name="order" value={token} />
-            <label className="receipt-email">
-              <span>Email для доставки книги</span><input type="email" name="email" required autoComplete="email" maxLength={254} />
-            </label>
-            <button type="submit" className="button button-outline">Отправить на email</button>
-          </form>
-        )}
-        <div className="order-actions">
+        <div className="order-top-actions">
           {paid && <a className="button button-primary" href={`/api/download?order=${token}`} download>
             {status === "test" ? "Скачать тестовый файл" : "Скачать книгу"}
           </a>}
@@ -65,7 +56,18 @@ export default async function OrderPage({ searchParams }: {
               <button type="submit" className="button button-outline">Получить в Telegram</button>
             </form>
           )}
-          {status === "pending" && <a className="text-link" href={`/order?order=${token}`}>Проверить ещё раз</a>}
+          {status === "pending" && <a className="text-link" href={`/order?order=${token}`}>Проверить оплату</a>}
+        </div>
+        {paid && !order?.email && config.smtpUrl && config.smtpFrom && (
+          <form className="purchase-form" action="/api/order-email" method="post">
+            <input type="hidden" name="order" value={token} />
+            <label className="receipt-email">
+              <span>Email для доставки книги</span><input type="email" name="email" required autoComplete="email" maxLength={254} />
+            </label>
+            <button type="submit" className="button button-outline">Отправить на email</button>
+          </form>
+        )}
+        <div className="order-links">
           <a className="text-link" href="/recover">Восстановить по email</a>
           <a className="text-link" href="/#buy">Вернуться к книге</a>
         </div>

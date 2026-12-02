@@ -1,0 +1,20 @@
+:root {
+  color-scheme: light;
+  --paper: #faf7ef;
+  --sheet: #fffdf7;
+  --soft: #f1ece1;
+  --ink: #29231c;
+  --secondary: #514638;
+  --muted: #6b5d4c;
+  --accent: #855407;
+  --gold: #efbd56;
+  --gold-hover: #f4ca74;
+  --line: #ded4c5;
+  --control-line: #907d66;
+  --positive: #3b604b;
+  --negative: #8e3d33;
+  --display: "Cormorant Garamond", Georgia, serif;
+  --sans: Manrope, system-ui, sans-serif;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+}

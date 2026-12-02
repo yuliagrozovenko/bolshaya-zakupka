@@ -6,6 +6,8 @@ const orders = document.getElementById("orders");
 const terms = document.getElementById("terms");
 const refresh = document.getElementById("refresh");
 const orderPages = document.getElementById("order-pages");
+const sitePrice = document.getElementById("site-price");
+const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 let currentPage = 0;
 let expectedStars = 0;
 let paying = false;
@@ -46,9 +48,9 @@ async function list(page = currentPage) {
   if (data.termsUrl) terms.href = data.termsUrl;
   document.getElementById("support").textContent = data.support;
   pay.disabled = paying || !data.ready;
-  pay.textContent = data.ready
-    ? `Оплатить ${data.stars} ⭐ · цена на сайте ${data.rubles.toLocaleString("ru-RU")} ₽`
-    : "Оплата пока недоступна";
+  pay.textContent = data.ready ? `Оплатить ${number.format(data.stars)} Stars` : "Оплата пока недоступна";
+  sitePrice.hidden = !data.ready;
+  sitePrice.textContent = data.ready ? `Цена на сайте · ${number.format(data.rubles)} ₽` : "";
   form.elements.email.disabled = !data.emailReady;
   form.elements.email.closest("label").hidden = !data.emailReady;
   orders.replaceChildren();
@@ -57,13 +59,20 @@ async function list(page = currentPage) {
   if (data.hasMore) orderPages.append(button("Раньше", () => list(data.page + 1)));
   if (!data.orders.length) orders.textContent = "Покупок пока нет.";
   for (const order of data.orders) {
-    const row = document.createElement("div");
+    const row = document.createElement("article");
     row.className = "order-row";
     const date = new Date(order.date).toLocaleDateString("ru-RU");
     const label = { paid: "Оплачено", pending: "Ожидает оплаты", refunded: "Возврат" }[order.status] || "Заказ";
+    const summary = document.createElement("div");
+    summary.className = "order-summary";
+    const amount = document.createElement("strong");
+    amount.textContent = order.currency === "RUB" ? `${number.format(order.amount / 100)} ₽` : `${number.format(order.amount)} Stars`;
     const info = document.createElement("p");
-    info.textContent = `${label} · ${date}`;
-    row.append(info);
+    info.className = "field-hint";
+    info.dataset.state = order.status;
+    info.textContent = [label, date, ...(order.test ? ["Тест"] : [])].join(" · ");
+    summary.append(amount, info);
+    row.append(summary);
     if (order.status === "paid") {
       row.append(button(order.test ? "Скачать тестовый файл" : "Скачать книгу", async () => {
         const { url } = await api("download", { id: order.id });
@@ -73,11 +82,13 @@ async function list(page = currentPage) {
         const mailForm = document.createElement("form");
         const input = document.createElement("input");
         input.type = "email";
+        input.autocomplete = "email";
         input.required = true;
         input.maxLength = 254;
         input.setAttribute("aria-label", "Email для доставки");
         input.placeholder = "Ваш email";
         const send = document.createElement("button");
+        send.className = "secondary";
         send.textContent = "Отправить на email";
         mailForm.append(input, send);
         mailForm.addEventListener("submit", async (event) => {
