@@ -11,6 +11,26 @@ export function supportUrl(chat, page = 1, inboxPage = 1, threadPage = 1) {
   return `/admin${query.size ? "?" + query : ""}#messages`;
 }
 
+export function renderTelegramAdmins(admins, feedback) {
+  return `<section id="telegram-admins" aria-labelledby="telegram-admins-heading">
+    <h2 id="telegram-admins-heading">Администраторы в Telegram</h2>
+    ${feedback}
+    <p>Получают уведомления об оплатах, возвратах и новых сообщениях в поддержку. Команда <code>/admin</code> показывает продажи за последние 24 часа.</p>
+    <form method="post" class="admin-inline">
+      <input type="hidden" name="action" value="telegram-admin-add">
+      <label>Telegram ID <input name="telegramId" inputmode="numeric" pattern="[1-9][0-9]{0,15}" maxlength="16" required aria-describedby="telegram-id-hint"></label>
+      <button>Добавить администратора</button>
+    </form>
+    <p class="field-hint" id="telegram-id-hint">Попросите администратора отправить боту команду <code>/myid</code> и прислать вам полученный номер.</p>
+    ${admins.length ? `<ul class="admin-telegram-list" aria-label="Подключённые администраторы">${admins.map((id) =>
+      `<li><strong>Telegram ${esc(id)}</strong><form method="post">
+        <input type="hidden" name="action" value="telegram-admin-remove">
+        <input type="hidden" name="telegramId" value="${esc(id)}">
+        <button class="secondary" aria-label="Удалить администратора Telegram ${esc(id)}">Удалить</button>
+      </form></li>`).join("")}</ul>` : '<p class="admin-empty">Администраторы ещё не добавлены</p>'}
+  </section>`;
+}
+
 export function renderSupport(store, config, context) {
   const { page, inboxPage, threadPage, selectedChat, date, feedback } = context;
   const contacts = store.supportContacts(inboxPage);

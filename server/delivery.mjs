@@ -36,7 +36,18 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
     const job = store.takeDelivery(channel);
     if (!job) return false;
     try {
-      if (job.kind === "support") {
+      if (job.kind === "admin-notice") {
+        if (!store.isTelegramAdmin(job.destination)) {
+          store.finishDelivery(job, "Доступ к уведомлениям удалён", true);
+          return true;
+        }
+        if (!telegram) throw new Error("Telegram пока не настроен");
+        const { text, page } = JSON.parse(job.body);
+        const reply_markup = config.origin.startsWith("https:")
+          ? { inline_keyboard: [[{ text: "Открыть панель продавца", url: config.origin + "/admin" + page }]] }
+          : undefined;
+        await telegram.call("sendMessage", { text, chat_id: job.destination, reply_markup });
+      } else if (job.kind === "support") {
         if (!telegram) throw new Error("Telegram пока не настроен");
         const { text } = JSON.parse(job.body);
         const sent = await telegram.call("sendMessage", { text, chat_id: job.destination });

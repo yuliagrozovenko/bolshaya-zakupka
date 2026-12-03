@@ -11,6 +11,7 @@ const commands = [
   { command: "terms", description: "Условия покупки" },
   { command: "support", description: "Написать продавцу" },
   { command: "paysupport", description: "Поддержка по оплате" },
+  { command: "myid", description: "Показать мой Telegram ID" },
 ];
 
 export const miniAppUrl = (origin) => origin.startsWith("https://") ? `${origin}/mini` : undefined;

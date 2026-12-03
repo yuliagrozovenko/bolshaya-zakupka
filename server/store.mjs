@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { paymentAlert } from "./telegram-admin.mjs";
 
 const day = 86_400_000;
 const tokenPattern = /^[A-Za-z0-9_-]{32}$/;
@@ -67,6 +68,9 @@ CREATE INDEX IF NOT EXISTS chats_thread ON chats(telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS outbox_support ON outbox(destination, created_at) WHERE kind = 'support';
 CREATE TABLE IF NOT EXISTS telegram_email_drafts (
   telegram_id TEXT PRIMARY KEY, id TEXT NOT NULL, stars INTEGER NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_admins (
+  telegram_id TEXT PRIMARY KEY, added_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, event TEXT NOT NULL, subject TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -293,6 +297,34 @@ export function createStore(directory) {
     return id;
   }
 
+  const telegramAdmins = () => all("SELECT telegram_id FROM telegram_admins ORDER BY added_at, telegram_id")
+    .map((item) => item.telegram_id);
+  const isTelegramAdmin = (id) => Boolean(get("SELECT 1 FROM telegram_admins WHERE telegram_id = ?", id));
+
+  function setTelegramAdmin(id, enabled) {
+    if (!validTelegramId(id)) return false;
+    return transaction(() => {
+      const changed = enabled
+        ? run("INSERT OR IGNORE INTO telegram_admins (telegram_id, added_at) VALUES (?, ?)", id, Date.now()).changes
+        : run("DELETE FROM telegram_admins WHERE telegram_id = ?", id).changes;
+      if (changed) audit(enabled ? "telegram_admin_added" : "telegram_admin_removed", id);
+      if (changed && !enabled) {
+        run(`UPDATE outbox SET state = 'failed', lease = NULL, error = 'Доступ к уведомлениям удалён'
+          WHERE kind = 'admin-notice' AND destination = ? AND state IN ('queued', 'running')`, id);
+      }
+      return true;
+    });
+  }
+
+  function queueAdminNotice(telegramId, key, text, page) {
+    enqueue({ channel: "telegram", destination: telegramId, kind: "admin-notice",
+      body: JSON.stringify({ text, page }), dedupe: `admin-notice:${telegramId}:${key}` });
+  }
+
+  function notifyTelegramAdmins(key, text, page) {
+    for (const id of telegramAdmins()) queueAdminNotice(id, key, text, page);
+  }
+
   function queueDelivery(purchase, channel, { mode, reason = "payment", once = true } = {}) {
     const destination = channel === "email" ? purchase.email : purchase.telegram_id;
     if (purchase.status !== "paid" || !destination) return false;
@@ -324,6 +356,7 @@ export function createStore(directory) {
       run("UPDATE orders SET status = 'paid', remote_id = ?, paid_at = ? WHERE id = ?",
         event.externalId, Date.now(), purchase.id);
       queueBoth(order(purchase.id));
+      if (!purchase.test) notifyTelegramAdmins(`paid:${purchase.id}`, paymentAlert("Оплачен заказ", purchase), "#orders");
       return "paid";
     });
   }
@@ -335,6 +368,10 @@ export function createStore(directory) {
       run("UPDATE payments SET status = 'refunded' WHERE provider = ? AND external_id = ?", provider, externalId);
       run("UPDATE orders SET status = 'refunded' WHERE id = ? AND remote_id = ?", payment.order_id, externalId);
       audit("payment_refunded", payment.order_id);
+      const purchase = order(payment.order_id);
+      if (purchase && !purchase.test) {
+        notifyTelegramAdmins(`refund:${purchase.id}`, paymentAlert("Возврат по заказу", purchase), "#payments");
+      }
       return true;
     });
   }
@@ -416,8 +453,16 @@ export function createStore(directory) {
   }
 
   function logChat(telegramId, messageId, direction, body) {
-    run(`INSERT OR IGNORE INTO chats (telegram_id, message_id, direction, body, created_at)
+    return run(`INSERT OR IGNORE INTO chats (telegram_id, message_id, direction, body, created_at)
       VALUES (?, ?, ?, ?, ?)`, telegramId, String(messageId), direction, body.slice(0, 4096), Date.now());
+  }
+
+  function logSupportMessage(telegramId, messageId, body) {
+    transaction(() => {
+      if (logChat(telegramId, messageId, "in", body).changes) {
+        notifyTelegramAdmins(`support:${telegramId}:${messageId}`, "Новое сообщение в поддержку магазина", "#messages");
+      }
+    });
   }
 
   const hasChat = (id) => Boolean(get("SELECT 1 FROM chats WHERE telegram_id = ? LIMIT 1", id)
@@ -502,7 +547,10 @@ export function createStore(directory) {
     refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat,
     queueStarsInvoice, hasInvoice, promptForEmail, emailDraft,
     clearEmailDraft: (id) => run("DELETE FROM telegram_email_drafts WHERE telegram_id = ?", id),
-    hasChat, supportContacts, supportThread, queueSupportReply, finishSupportReply,
+    hasChat, supportContacts, supportThread, queueSupportReply, finishSupportReply, logSupportMessage,
+    telegramAdmins, isTelegramAdmin, setTelegramAdmin, queueAdminNotice,
+    telegramSales: () => all(`SELECT currency, COUNT(*) AS orders, SUM(amount) AS total FROM orders
+      WHERE status = 'paid' AND test = 0 AND paid_at >= ? GROUP BY currency ORDER BY currency`, Date.now() - day),
     enqueue, takeDelivery, finishDelivery, allow,
     storeRemoteId: (id, remoteId) => run("UPDATE orders SET remote_id = ? WHERE id = ? AND remote_id IS NULL", remoteId, id),
     byRemoteId: (provider, remoteId) => get("SELECT * FROM orders WHERE provider = ? AND remote_id = ?", provider, remoteId),

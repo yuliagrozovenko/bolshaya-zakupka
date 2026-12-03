@@ -73,8 +73,9 @@ export function paymentForms(config, store, settings, feedback) {
       <form method="post">
         <input type="hidden" name="action" value="payment-stars">
         ${checkbox("starsEnabled", settings.telegramPayments, "Принимать Stars в боте и Mini App")}
-        <label>Расчётная стоимость 1 Star, коп.<input name="starKopeks" type="number" min="0" max="100000" value="${settings.starKopeks}" required aria-describedby="stars-hint"></label>
-        <p class="field-hint" id="stars-hint">${quote ? `Цена книги при сохранённых настройках — ${quote.toLocaleString("ru-RU")} Stars.` : "Укажите стоимость Star для расчёта цены книги."}
+        <label>Коэффициент для расчёта цены Stars, коп.<input name="starKopeks" type="number" min="0" max="100000" value="${settings.starKopeks}" required aria-describedby="stars-hint"></label>
+        <p class="field-hint" id="stars-hint">Цена книги в копейках делится на этот коэффициент и округляется вверх. Фактическое вознаграждение за Star определяет Telegram.
+          ${quote ? `При сохранённых настройках книга стоит ${quote.toLocaleString("ru-RU")} Stars.` : ""}
           ${starsStatus}</p>
         <button>Сохранить Telegram Stars</button>
       </form>

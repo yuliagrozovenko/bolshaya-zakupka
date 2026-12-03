@@ -8,7 +8,7 @@ import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
 import { conversionFile, exportDates, marketingSettings, purchaseGoal } from "./marketing.mjs";
 import { parseSaleTerms, termsPublished } from "./terms.mjs";
 import { paymentForms } from "./admin-payments.mjs";
-import { renderSupport, supportUrl } from "./admin-support.mjs";
+import { renderSupport, renderTelegramAdmins, supportUrl } from "./admin-support.mjs";
 import { PaymentSettingsError, savePaymentSettings } from "./payment-settings.mjs";
 
 const dates = new Intl.DateTimeFormat("ru-RU", {
@@ -27,6 +27,8 @@ const eventNames = {
   marketing_settings_updated: "Настройки SEO и рекламы обновлены",
   sale_terms_saved: "Условия покупки обновлены",
   payment_settings_updated: "Платёжные реквизиты обновлены",
+  telegram_admin_added: "Добавлен администратор Telegram",
+  telegram_admin_removed: "Удалён администратор Telegram",
   file_replaced: "PDF заменён",
   telegram_terms_accepted: "Условия покупки приняты в Telegram",
   payment_refunded: "Возврат платежа",
@@ -44,7 +46,7 @@ const modeOptions = (active) => ["link", "file"].map((item) =>
   `<option value="${item}"${active === item ? " selected" : ""}>${item === "link" ? "Ссылка" : "PDF-файл"}</option>`).join("");
 const groups = [
   ["Заказы и доставка", [["orders", "Заказы"], ["payments", "Платежи"], ["messages", "Поддержка"], ["delivery", "Доставка"]]],
-  ["Магазин", [["billing", "Настройки оплаты"], ["config", "Доставка и контакты"], ["email", "Почта"], ["book-file", "Файл книги"],
+  ["Магазин", [["telegram-admins", "Администраторы Telegram"], ["billing", "Настройки оплаты"], ["config", "Доставка и контакты"], ["email", "Почта"], ["book-file", "Файл книги"],
     ["terms", "Условия покупки"], ["marketing", "SEO и реклама"]]],
 ];
 const navigation = () => `<nav class="admin-nav" aria-label="Разделы панели продавца">${groups.map(([label, links]) =>
@@ -152,6 +154,7 @@ function dashboard(store, config, page, feedback, params) {
     ${page > 1 || next ? `<nav class="admin-pages" aria-label="Страницы истории">
       ${page > 1 ? `<a href="?page=${page - 1}">Новее</a>` : ""}
       <span>Страница ${page}</span>${next ? `<a href="?page=${page + 1}">Старее</a>` : ""}</nav>` : ""}
+    ${renderTelegramAdmins(store.telegramAdmins(), feedbackAt(feedback, "telegram-admins"))}
     ${paymentForms(config, store, settings, (id) => feedbackAt(feedback, id))}
     <section id="config"><h2>Доставка и контакты</h2>${feedbackAt(feedback, "config")}
       <form method="post">${action("settings")}<div class="fields">
@@ -235,6 +238,9 @@ const messages = {
   "payment-conflict": "Настройки уже изменились. Проверьте текущие значения и сохраните ещё раз.",
   "reply-invalid": "Введите сообщение длиной от 1 до 2 000 символов.",
   "reply-queued": "Ответ в очереди. Нажмите «Обновить», чтобы проверить отправку.",
+  "telegram-admin-invalid": "Скопируйте числовой Telegram ID из ответа бота на команду /myid.",
+  "telegram-admin-added": "Администратор добавлен.",
+  "telegram-admin-removed": "Доступ к уведомлениям удалён.",
 };
 
 export function adminGet(request) {
@@ -245,7 +251,8 @@ export function adminGet(request) {
   const page = pageNumber(params.get("page"));
   const result = params.get("result");
   const feedback = Object.hasOwn(messages, result) ? {
-    id: params.get("section") || "", text: messages[result], error: !["saved", "queued", "reply-queued"].includes(result),
+    id: params.get("section") || "", text: messages[result],
+    error: !["saved", "queued", "reply-queued", "telegram-admin-added", "telegram-admin-removed"].includes(result),
   } : undefined;
   return dashboard(store, config, page, feedback, params);
 }
@@ -321,6 +328,11 @@ export async function adminPost(request) {
       store.updateSettings({ rubles: Number(form.get("rubles")) });
       return back("saved", "#billing");
     }
+    if (verb === "telegram-admin-add" || verb === "telegram-admin-remove") {
+      const add = verb === "telegram-admin-add";
+      if (!store.setTelegramAdmin(form.get("telegramId"), add)) return back("telegram-admin-invalid", "#telegram-admins");
+      return back(add ? "telegram-admin-added" : "telegram-admin-removed", "#telegram-admins");
+    }
     if (verb === "payment-stars") {
       if (!form.get("starKopeks")) return back("invalid", "#stars");
       store.updateSettings({ starKopeks: Number(form.get("starKopeks")), telegramPayments: form.get("starsEnabled") === "1" });
@@ -356,6 +368,7 @@ export async function adminPost(request) {
   } catch {
     const section = { marketing: "#marketing", conversions: "#marketing", upload: "#book-file",
       "sale-terms": "#terms", settings: "#config", "payment-price": "#billing", "payment-stars": "#stars",
+      "telegram-admin-add": "#telegram-admins", "telegram-admin-remove": "#telegram-admins",
       reply: "#reply", note: "#orders", send: "#orders" }[verb];
     return back(verb === "upload" ? "upload" : verb === "sale-terms" ? "terms-invalid" : "invalid", section);
   }

@@ -3,6 +3,7 @@ import { StarsQuoteChanged, starsFor, validEmail, validTelegramId } from "./stor
 import { miniAppUrl } from "./bot-brand.mjs";
 import { mailOptions } from "./mail.mjs";
 import { termsContact, termsLink } from "./terms.mjs";
+import { telegramSalesSummary } from "./telegram-admin.mjs";
 
 export async function handleTelegramUpdate(update, { config, store, telegram }) {
   const info = update.pre_checkout_query;
@@ -116,11 +117,20 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
 
   const text = message?.text?.trim();
   if (!text) {
-    if (message?.message_id) store.logChat(sender, message.message_id, "in", "Сообщение с вложением");
+    if (message?.message_id) store.logSupportMessage(sender, message.message_id, "Сообщение с вложением");
     return;
   }
   const [raw, argument] = text.split(/\s+/, 2);
   const command = raw.split("@")[0];
+  if (command === "/myid") { send(`Ваш Telegram ID: ${sender}`); return; }
+  if (command === "/admin") {
+    if (store.isTelegramAdmin(sender)) {
+      store.queueAdminNotice(sender, `summary:${update.update_id}`, telegramSalesSummary(store.telegramSales()), "#orders");
+    } else {
+      send("Доступ к сводке магазина не подключён. Команда /myid покажет ваш Telegram ID.");
+    }
+    return;
+  }
   if (command === "/support" || command === "/paysupport" || (command === "/start" && argument === "support")) {
     store.logChat(sender, message.message_id, "in", "Открыта поддержка");
     sendSupport();
@@ -146,7 +156,9 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
       : "Эта ссылка истекла или заказ уже привязан.");
     return;
   }
-  store.logChat(sender, message.message_id, "in", text);
+  if (["/orders", "/terms", "/start", "/buy", "/menu"].includes(command)) {
+    store.logChat(sender, message.message_id, "in", text);
+  }
   if (command === "/orders") { sendOrders(0); return; }
   if (command === "/terms") { send(terms || "Условия пока не опубликованы."); return; }
   if (["/start", "/buy", "/menu"].includes(command)) {
@@ -168,6 +180,7 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     send(intro + status, keyboard, command === "/start" ? "welcome" : "message");
     return;
   }
+  store.logSupportMessage(sender, message.message_id, text);
   send("Сообщение передано продавцу. Ответ придёт в этот чат.");
 }
 

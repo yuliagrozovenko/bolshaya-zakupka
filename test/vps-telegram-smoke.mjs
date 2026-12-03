@@ -10,6 +10,7 @@ const newPdf = Buffer.from("%PDF-1.7\nTelegram purchase fixture replacement\n%%E
 const originalHash = createHash("sha256").update(original).digest("hex");
 const miniBuyer = 12012;
 const botBuyer = 12013;
+const observer = 12015;
 const quote = 400;
 
 const request = (path, options) => fetch(web + path, { redirect: "manual", signal: AbortSignal.timeout(6000), ...options });
@@ -107,12 +108,23 @@ if (process.argv[2] === "buy") {
   assert.match((await call("setMyShortDescription", (params) => params.short_description)).short_description, /PDF/);
   assert((await call("setMyCommands", (params) => params.commands)).commands.some((entry) => entry.command === "paysupport"));
   const admin = await adminHeaders();
+  await updates(message(observer, { text: "/myid" }));
+  await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text === `Ваш Telegram ID: ${observer}`);
+  const addObserver = new URLSearchParams({ action: "telegram-admin-add", telegramId: String(observer) });
+  assert.equal((await post("/admin", addObserver)).status, 401);
+  assert.match((await post("/admin", addObserver, admin)).headers.get("location"), /telegram-admin-added#telegram-admins/);
+  await updates(message(observer, { text: "/admin" }));
+  const summary = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Продажи за последние 24 часа"));
+  assert.equal(summary.reply_markup.inline_keyboard[0][0].url, `${origin}/admin#orders`);
   const supportBuyer = 12014;
   const question = "Как скачать книгу после покупки?";
   const reply = "Откройте «Мои покупки» и нажмите «Скачать книгу».";
   await updates(message(supportBuyer, { text: "/start support" }));
   await updates(message(supportBuyer, { text: question }));
   await call("sendMessage", (params) => String(params.chat_id) === String(supportBuyer) && params.text.includes("Ответ придёт"));
+  const notice = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Новое сообщение"));
+  assert(!notice.text.includes(question));
+  assert.equal(notice.reply_markup.inline_keyboard[0][0].url, `${origin}/admin#messages`);
   const supportPath = `/admin?chat=${supportBuyer}`;
   const thread = await (await request(supportPath, { headers: admin })).text();
   assert(thread.includes(question));
@@ -175,6 +187,8 @@ if (process.argv[2] === "buy") {
     const document = await call("sendDocument", (params) => String(params.chat_id) === String(id));
     assert.equal(document.sha256, originalHash);
   }
+  await call("sendMessage", (params) => String(params.chat_id) === String(observer)
+    && params.text.startsWith("Оплачен заказ") && params.text.includes(botInvoice.payload));
   assert.equal((await mini(botBuyer, "download", { id: miniInvoice.payload })).status, 404);
   await uploadPdf(newPdf, admin);
   await updates(payment(miniBuyer, miniInvoice.payload, "mini-charge"));
@@ -207,6 +221,13 @@ if (process.argv[2] === "buy") {
   assert(refund);
   const refunded = await request(new URL(url).pathname + new URL(url).search);
   assert.equal(refunded.status, 403);
+  await call("sendMessage", (params) => String(params.chat_id) === String(observer)
+    && params.text.startsWith("Возврат по заказу") && params.text.includes(purchase.id));
+  const admin = await adminHeaders();
+  const removal = await post("/admin", new URLSearchParams({ action: "telegram-admin-remove", telegramId: String(observer) }), admin);
+  assert.match(removal.headers.get("location"), /telegram-admin-removed#telegram-admins/);
+  await updates(message(observer, { text: "/admin" }));
+  await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Доступ к сводке магазина не подключён"));
   console.log("Recreated app and worker found both customers' old PDFs; payment replay sent nothing extra and refund revoked access.");
 } else {
   assert.fail("Pass buy or recover");
