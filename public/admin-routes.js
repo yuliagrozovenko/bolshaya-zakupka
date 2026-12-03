@@ -12,13 +12,13 @@ export const menuGroups = [
 
 export const paymentTabs = [
   ["billing", "Цена на сайте"], ["yoomoney", "ЮMoney"], ["yookassa", "ЮKassa"], ["stars", "Telegram Stars"],
-  ["payment-help", "Как подключить"],
 ];
 export const telegramTabs = [["telegram-admins", "Администраторы"], ["proxy", "Прокси"]];
 
 export const tabNames = Object.fromEntries([...menuGroups.flatMap(([, items]) => items), ...paymentTabs, ...telegramTabs]);
 
 export function tabForSection(section) {
+  if (section === "payment-help") return "billing";
   if (Object.hasOwn(tabNames, section)) return section;
   if (section === "reply") return "messages";
   if (typeof section === "string" && section.startsWith("order-")) return "orders";

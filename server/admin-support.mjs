@@ -88,7 +88,8 @@ export function renderSupport(store, config, context) {
             <input type="hidden" name="page" value="${page}">
             <input type="hidden" name="inboxPage" value="${inboxPage}">
             <input type="hidden" name="requestId" value="${randomUUID()}">
-            <label>Ответ покупателю<textarea name="text" rows="3" maxlength="2000" required></textarea></label>
+            <label>Ответ покупателю<textarea name="text" rows="3" maxlength="2000" required aria-describedby="reply-hint"></textarea>
+              <span class="field-hint" id="reply-hint">Бот отправит ответ в открытый чат. Статус появится рядом с сообщением.</span></label>
             <button>Отправить в Telegram</button>
           </form>` : '<p class="field-hint">Подключите бота, чтобы отвечать покупателям</p>'}
         </div></div>` : ""}

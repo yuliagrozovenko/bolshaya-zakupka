@@ -57,6 +57,7 @@ const subNavigation = (tabs, current, label) => `<nav class="admin-tabs" aria-la
 const brand = '<a class="admin-brand" href="/"><img src="/media/icon.png" width="24" height="24" alt="">Большая закупка</a>';
 const clientScript = '<script src="/admin-navigation.js" type="module"></script>';
 const empty = (text) => `<p class="admin-empty">${text}</p>`;
+const settingHint = (id, text) => `<span class="field-hint" id="${id}">${text}</span>`;
 const pageNumber = (value) => Math.max(1, Math.min(20_000, Math.floor(Number(value)) || 1));
 const feedbackAt = (feedback, id) => feedback?.id === id
   ? `<p class="admin-feedback" role="${feedback.error ? "alert" : "status"}" tabindex="-1">${esc(feedback.text)}</p>`
@@ -90,7 +91,8 @@ function renderOrder(order, settings, page, feedback) {
   const id = "order-" + order.id;
   const target = hidden("id", order.id) + hidden("page", page);
   const send = (channel) => `<form method="post" class="admin-inline">${action("send")}${target}${hidden("channel", channel)}
-    <label>Формат для ${channelLabel(channel)}<select name="mode">${modeOptions(settings[channel === "email" ? "emailMode" : "telegramMode"])}</select></label>
+    <label>Формат для ${channelLabel(channel)}<select name="mode" aria-describedby="send-${esc(channel)}-${esc(order.id)}">${modeOptions(settings[channel === "email" ? "emailMode" : "telegramMode"])}</select>
+      ${settingHint("send-" + channel + "-" + order.id, "Выберите ссылку на заказ или отправку файла PDF")}</label>
     <button class="secondary">Отправить книгу</button></form>`;
   return `<details class="admin-record" id="${esc(id)}"${feedback?.id === id ? " open" : ""}>
     <summary class="admin-order">
@@ -110,7 +112,8 @@ function renderOrder(order, settings, page, feedback) {
     ${order.status === "paid" && order.email ? send("email") : ""}
     ${order.status === "paid" && order.telegram_id ? send("telegram") : ""}
     <form method="post">${action("note")}${target}<label>Заметка о заказе
-      <textarea name="note" rows="2" maxlength="2000">${esc(order.note)}</textarea></label><button class="secondary">Сохранить заметку</button>
+      <textarea name="note" rows="2" maxlength="2000" aria-describedby="note-${esc(order.id)}">${esc(order.note)}</textarea>
+      ${settingHint("note-" + order.id, "Внутренняя запись для продавца. Покупатель её не увидит.")}</label><button class="secondary">Сохранить заметку</button>
     </form></div></details>`;
 }
 
@@ -119,7 +122,6 @@ const longTabs = new Set(["orders", "payments", "messages", "delivery", "audit"]
 const pageTitles = {
   messages: "Поддержка в Telegram", delivery: "История доставки", payments: "История платежей",
   "telegram-admins": "Администраторы в Telegram", proxy: "Прокси Telegram", email: "Почта для отправки книги",
-  "payment-help": "Подключение оплаты",
 };
 
 function supportView(store, config, page, feedback, params) {
@@ -150,33 +152,46 @@ function dashboard(store, config, tab, page, feedback, params) {
     audit: () => table("audit", ["Дата", "Действие", "Объект"],
       rows.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]), "Событий пока нет"),
     "telegram-admins": () => renderTelegramAdmins(store, config, date),
-    proxy: () => table("proxy", ["Маршрут", "Задержка, мс", "Сбоев подряд"],
-      (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]), "Данных о прокси пока нет"),
+    proxy: () => `<p class="admin-setting-hint">Обработчик бота использует эти маршруты для связи с Telegram. Адреса задаются на сервере в переменной <code>TELEGRAM_PROXIES</code>.</p>
+      ${table("proxy", ["Маршрут", "Задержка, мс", "Сбоев подряд"],
+      (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]), "Данных о прокси пока нет")}`,
     config: () => `
       <form method="post">${action("settings")}<div class="fields">
-        <label>Формат отправки на email<select name="emailMode">${modeOptions(settings.emailMode)}</select></label>
-        <label>Формат отправки в Telegram<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
-        <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
-        <label>Внешняя ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
+        <label>Формат отправки на email<select name="emailMode" aria-describedby="delivery-email-hint">${modeOptions(settings.emailMode)}</select>
+          ${settingHint("delivery-email-hint", `Ссылка ведёт на заказ, а PDF приходит вложением. Для отправки подключите <a href="${adminUrl("email")}">почту</a>.`)}</label>
+        <label>Формат отправки в Telegram<select name="telegramMode" aria-describedby="delivery-telegram-hint">${modeOptions(settings.telegramMode)}</select>
+          ${settingHint("delivery-telegram-hint", "Выберите, что бот отправит покупателю после оплаты")}</label>
+        <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}" aria-describedby="support-contact-hint">
+          ${settingHint("support-contact-hint", "Укажите email, @имя в Telegram или HTTPS-ссылку для обращений")}</label>
+        <label>Внешняя ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}" aria-describedby="terms-url-hint">
+          ${settingHint("terms-url-hint", "Введите HTTPS-адрес, если условия опубликованы на отдельном сайте")}</label>
       </div><button>Сохранить настройки</button></form>`,
     email: () => {
       const mail = mailFormValues(config, settings);
       return `
       <p class="field-hint">${mailOptions(config, settings) ? `Адрес отправителя · ${esc(mail.from)}` : "Доставка на email выключена"}</p>
+      <p class="admin-setting-hint">Возьмите параметры SMTP в справке вашего почтового сервиса. Включение этих настроек добавляет отправку книги на почту после оплаты.</p>
       <form method="post">${action("mail")}
         <label class="inline"><input name="smtpEnabled" type="checkbox" value="1"${mail.enabled ? " checked" : ""}> Включить отправку по email</label>
         <div class="fields">
-          <label>SMTP-сервер<input name="smtpHost" value="${esc(mail.host)}" placeholder="smtp.example.ru" maxlength="253"></label>
-          <label>Порт<input name="smtpPort" type="number" min="1" max="65535" value="${esc(mail.port)}"></label>
-          <label>Шифрование<select name="smtpTls"><option value="tls"${mail.tls === "tls" ? " selected" : ""}>TLS</option><option value="starttls"${mail.tls === "starttls" ? " selected" : ""}>STARTTLS</option></select></label>
-          <label>Логин<input name="smtpUser" value="${esc(mail.user)}" autocomplete="off" maxlength="254"></label>
-          <label>Пароль приложения<input name="smtpPassword" type="password" autocomplete="new-password" maxlength="512">
-            ${mail.hasPassword ? '<span class="field-hint">Пустое поле сохраняет текущий пароль</span>' : ""}</label>
-          <label>Адрес отправителя<input name="smtpFrom" type="email" value="${esc(mail.from)}" maxlength="254"></label>
+          <label>SMTP-сервер<input name="smtpHost" value="${esc(mail.host)}" placeholder="smtp.example.ru" maxlength="253" aria-describedby="smtp-host-hint">
+            ${settingHint("smtp-host-hint", "Адрес сервера исходящей почты")}</label>
+          <label>Порт<input name="smtpPort" type="number" min="1" max="65535" value="${esc(mail.port)}" aria-describedby="smtp-port-hint">
+            ${settingHint("smtp-port-hint", "Номер порта из инструкции провайдера")}</label>
+          <label>Шифрование<select name="smtpTls" aria-describedby="smtp-tls-hint"><option value="tls"${mail.tls === "tls" ? " selected" : ""}>TLS</option><option value="starttls"${mail.tls === "starttls" ? " selected" : ""}>STARTTLS</option></select>
+            ${settingHint("smtp-tls-hint", "Выберите тип защищённого соединения, указанный для этого порта")}</label>
+          <label>Логин<input name="smtpUser" value="${esc(mail.user)}" autocomplete="off" maxlength="254" aria-describedby="smtp-user-hint">
+            ${settingHint("smtp-user-hint", "Логин SMTP. Обычно это полный адрес почты.")}</label>
+          <label>Пароль приложения<input name="smtpPassword" type="password" autocomplete="new-password" maxlength="512" aria-describedby="smtp-password-hint">
+            ${settingHint("smtp-password-hint", mail.hasPassword ? "Пустое поле сохраняет текущий пароль. Новый пароль создаётся в настройках безопасности почты."
+              : "Создайте пароль для SMTP в настройках безопасности почтового аккаунта")}</label>
+          <label>Адрес отправителя<input name="smtpFrom" type="email" value="${esc(mail.from)}" maxlength="254" aria-describedby="smtp-from-hint">
+            ${settingHint("smtp-from-hint", "Подтверждённый у провайдера адрес, который увидит покупатель")}</label>
         </div>
-        <label>Тема письма покупателю<input name="emailSubject" value="${esc(mail.subject)}" maxlength="150"></label>
-        <label>Текст письма после оплаты<textarea name="emailBody" rows="5" maxlength="4000">${esc(mail.body)}</textarea></label>
-        <p class="field-hint">Вставьте <code>{link}</code> туда, где должна быть ссылка на заказ</p>
+        <label>Тема письма покупателю<input name="emailSubject" value="${esc(mail.subject)}" maxlength="150" aria-describedby="mail-subject-hint">
+          ${settingHint("mail-subject-hint", "Название письма, в котором покупатель получит книгу")}</label>
+        <label>Текст письма после оплаты<textarea name="emailBody" rows="5" maxlength="4000" aria-describedby="mail-body-hint">${esc(mail.body)}</textarea></label>
+        <p class="field-hint" id="mail-body-hint">Вставьте <code>{link}</code> туда, где должна быть ссылка на заказ</p>
         <button>Сохранить настройки почты</button>
       </form>`;
     },
@@ -187,16 +202,19 @@ function dashboard(store, config, tab, page, feedback, params) {
         <figcaption><strong>${esc(active.name)}</strong><small>Загружен ${esc(date(active.created_at))}</small></figcaption>
       </figure>` : empty("Файл ещё не загружен")}
       <form method="post" enctype="multipart/form-data">${action("upload")}
-        <label>PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
+        <label>PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required aria-describedby="book-file-hint">
+          ${settingHint("book-file-hint", "Загрузите файл книги для новых заказов. У прежних покупателей сохранится их версия.")}</label>
         <button>${active ? "Заменить файл" : "Загрузить файл"}</button></form>`;
     },
     terms: () => {
       const saleTerms = settings.saleTerms || {};
       return `<p>${termsPublished(config, settings) ? '<a href="/terms">Открыть опубликованные условия</a>' : '<a href="/admin/terms">Открыть черновик условий</a>'}</p>
       <form method="post">${action("sale-terms")}<div class="fields">
-        <label>ФИО продавца<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}" aria-describedby="seller-public"><span class="field-hint" id="seller-public">Будет видно покупателям в условиях покупки</span></label>
-        <label>ИНН продавца (необязательно)<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}"></label>
-        <label>Контакт продавца<input name="sellerContact" maxlength="200" value="${esc(saleTerms.contact)}" placeholder="@пользователь или email"></label>
+        <label>ФИО продавца<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}" aria-describedby="seller-public">${settingHint("seller-public", "Укажите полное имя продавца. Оно появится в публичных условиях.")}</label>
+        <label>ИНН продавца (необязательно)<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}" aria-describedby="seller-inn-hint">
+          ${settingHint("seller-inn-hint", "Скопируйте 12 цифр из реквизитов продавца")}</label>
+        <label>Контакт продавца<input name="sellerContact" maxlength="200" value="${esc(saleTerms.contact)}" placeholder="@пользователь или email" aria-describedby="seller-contact-hint">
+          ${settingHint("seller-contact-hint", "Публичный адрес для вопросов о заказах и возвратах")}</label>
       </div>
         <p class="field-hint">Если поле пустое, в условиях появится контакт из настроек или ссылка на бота магазина</p>
         <label class="inline"><input name="publishTerms" type="checkbox" value="1"${saleTerms.enabled ? " checked" : ""}> Опубликовать условия на сайте и в Telegram</label>
@@ -207,14 +225,19 @@ function dashboard(store, config, tab, page, feedback, params) {
       const marketing = settings.marketing || {};
       const exportDays = exportDates();
       return `<form method="post">${action("marketing")}<div class="fields">
-        <label>Номер счётчика Яндекс Метрики<input name="counter" inputmode="numeric" pattern="[1-9][0-9]{0,14}" maxlength="15" value="${esc(marketing.counter)}"></label>
-        <label>Код подтверждения Яндекс Вебмастера<input name="yandex" maxlength="160" value="${esc(marketing.yandex)}"></label>
-        <label>Код подтверждения Google Search Console<input name="google" maxlength="160" value="${esc(marketing.google)}"></label>
-        <label>Ссылка на политику конфиденциальности<input name="policyUrl" type="url" maxlength="400" value="${esc(marketing.policyUrl)}"></label>
+        <label>Номер счётчика Яндекс Метрики<input name="counter" inputmode="numeric" pattern="[1-9][0-9]{0,14}" maxlength="15" value="${esc(marketing.counter)}" aria-describedby="metrika-hint">
+          ${settingHint("metrika-hint", 'Скопируйте номер счётчика для этого сайта из <a href="https://metrika.yandex.ru/" target="_blank" rel="noopener noreferrer">Яндекс Метрики</a>. Он нужен для аналитики и выгрузки покупок.')}</label>
+        <label>Код подтверждения Яндекс Вебмастера<input name="yandex" maxlength="160" value="${esc(marketing.yandex)}" aria-describedby="yandex-verify-hint">
+          ${settingHint("yandex-verify-hint", 'Возьмите значение <code>content</code> из метатега подтверждения сайта в <a href="https://webmaster.yandex.ru/" target="_blank" rel="noopener noreferrer">Яндекс Вебмастере</a>.')}</label>
+        <label>Код подтверждения Google Search Console<input name="google" maxlength="160" value="${esc(marketing.google)}" aria-describedby="google-verify-hint">
+          ${settingHint("google-verify-hint", 'В <a href="https://search.google.com/search-console" target="_blank" rel="noopener noreferrer">Search Console</a> выберите подтверждение через HTML-тег и скопируйте значение <code>content</code>.')}</label>
+        <label>Ссылка на политику конфиденциальности<input name="policyUrl" type="url" maxlength="400" value="${esc(marketing.policyUrl)}" aria-describedby="privacy-hint">
+          ${settingHint("privacy-hint", "Вставьте публичный HTTPS-адрес политики магазина. Ссылка появится на сайте.")}</label>
       </div><button>Сохранить SEO и рекламу</button></form>
       <p class="admin-links"><a href="/sitemap.xml">Карта сайта</a><span>Цель в Метрике · <code>${purchaseGoal}</code></span></p>
       ${marketing.counter ? `<form method="post" class="admin-inline">${action("conversions")}
-        <label>Дата оплаты по Новосибирску<input name="day" type="date" min="${exportDays.first}" max="${exportDays.last}" value="${exportDays.yesterday}" required></label>
+        <label>Дата оплаты по Новосибирску<input name="day" type="date" min="${exportDays.first}" max="${exportDays.last}" value="${exportDays.yesterday}" required aria-describedby="export-day-hint">
+          ${settingHint("export-day-hint", "Выберите день, за который нужно выгрузить подтверждённые покупки")}</label>
         <button class="secondary">Скачать покупки в CSV</button></form>` : '<p class="field-hint">Укажите номер счётчика, чтобы включить аналитику и выгрузку покупок</p>'}`;
     },
   };
@@ -233,13 +256,15 @@ function dashboard(store, config, tab, page, feedback, params) {
       <aside class="admin-rail">${nav}</aside>
       <details class="admin-menu"><summary><span class="admin-menu-label">Разделы панели ${unreadBadge(unread)}</span><span class="admin-chevron" aria-hidden="true"></span></summary>${nav}</details>
       <main class="admin-content" id="admin-content" tabindex="-1">
-        ${subNav}
-        <section class="admin-page${longTabs.has(tab) ? "" : " admin-form-page"}" id="${tab}" aria-labelledby="${tab}-heading">
+        <section class="admin-page" id="${tab}" aria-labelledby="${tab}-heading">
           <header class="admin-section-heading"><h1 id="${tab}-heading">${title}</h1>
             ${historyTabs[tab] ? "<p>Время по Новосибирску</p>" : ""}</header>
-          ${feedbackAt(feedback, "")}${feedbackAt(feedback, tab)}
-          ${content}
-          ${pager}
+          ${subNav}
+          <div class="admin-page-body${longTabs.has(tab) ? "" : " admin-form-page"}">
+            ${feedbackAt(feedback, "")}${feedbackAt(feedback, tab)}
+            ${content}
+            ${pager}
+          </div>
         </section>
       </main>
     </div></div>${clientScript}`);
@@ -274,6 +299,7 @@ export function adminGet(request) {
   const params = new URL(request.url).searchParams;
   const updates = params.get("updates") === "1";
   if (!authorized(request, config)) return updates ? json({ error: "session" }, 401) : login();
+  if (!updates && params.get("tab") === "payment-help") return redirect(adminUrl("billing"));
   const tab = tabForSection(params.get("tab")) || tabForSection(params.get("section")) || (params.has("chat") ? "messages" : "orders");
   const page = pageNumber(params.get("page"));
   if (updates) return json({ unread: store.supportUnread(),

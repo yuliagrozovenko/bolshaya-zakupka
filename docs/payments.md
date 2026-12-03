@@ -2,7 +2,7 @@
 
 Рублёвый заказ создаётся на витрине. В боте и Mini App для PDF-книги используется Telegram Stars. Сервер сверяет поступивший платёж с конкретным заказом и выдаёт сохранённую для него версию книги. [Правила Telegram для цифровых товаров](https://core.telegram.org/bots/payments-stars)
 
-Пошаговое подключение, ссылки на кабинеты и адреса уведомлений доступны в панели продавца на вкладке [Оплата → Как подключить](https://karpenko.blagodaty.ru/admin?tab=payment-help).
+Пошаговое подключение, ссылки на кабинеты и адреса уведомлений находятся в блоке **Как подключить** на вкладках [ЮMoney](https://karpenko.blagodaty.ru/admin?tab=yoomoney), [ЮKassa](https://karpenko.blagodaty.ru/admin?tab=yookassa) и [Telegram Stars](https://karpenko.blagodaty.ru/admin?tab=stars).
 
 ## До подключения
 
