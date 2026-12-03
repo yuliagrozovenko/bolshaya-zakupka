@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { runtime } from "./config.mjs";
 import { maxPdfBytes, uploadPdf } from "./files.mjs";
-import { esc, html, redirect } from "./http.mjs";
+import { esc, html, json, redirect } from "./http.mjs";
 import { adminReady, authorized, equal, privateHeaders, sameOrigin, secure, sessionCookie } from "./security.mjs";
 import { orderIdValid, validTelegramId } from "./store.mjs";
 import { mailFormValues, mailOptions, parseMailForm } from "./mail.mjs";
@@ -45,10 +45,13 @@ const price = (amount, currency) => currency === "RUB"
   : `${amount.toLocaleString("ru-RU")} Stars`;
 const modeOptions = (active) => ["link", "file"].map((item) =>
   `<option value="${item}"${active === item ? " selected" : ""}>${item === "link" ? "Ссылка" : "PDF-файл"}</option>`).join("");
-const navLink = ([id, name], current, kind = "page") => `<li><a href="${adminUrl(id)}"${id === current ? ` aria-current="${kind}"` : ""}>${name}</a></li>`;
-const navigation = (current, group) => `<nav class="admin-nav" aria-label="Разделы панели продавца">${menuGroups.map(([label, links]) =>
+const unreadBadge = (unread) =>
+  `<span class="admin-unread" data-support-unread aria-label="Новых сообщений ${unread}"${unread ? "" : " hidden"}>${unread}</span>`;
+const navLink = ([id, name], current, kind = "page", unread = 0) => `<li><a href="${adminUrl(id)}"${id === current ? ` aria-current="${kind}"` : ""}>${name}
+  ${id === "messages" ? unreadBadge(unread) : ""}</a></li>`;
+const navigation = (current, group, unread) => `<nav class="admin-nav" aria-label="Разделы панели продавца">${menuGroups.map(([label, links]) =>
   `<div class="admin-nav-group"><p>${label}</p><ul>${links.map((link) =>
-    navLink(link, group, group === current ? "page" : "location")).join("")}</ul></div>`).join("")}</nav>`;
+    navLink(link, group, group === current ? "page" : "location", unread)).join("")}</ul></div>`).join("")}</nav>`;
 const subNavigation = (tabs, current, label) => `<nav class="admin-tabs" aria-label="${label}"><ul>${tabs.map((link) =>
   navLink(link, current)).join("")}</ul></nav>`;
 const brand = '<a class="admin-brand" href="/"><img src="/media/icon.png" width="24" height="24" alt="">Большая закупка</a>';
@@ -116,14 +119,21 @@ const longTabs = new Set(["orders", "payments", "messages", "delivery", "audit"]
 const pageTitles = {
   messages: "Поддержка в Telegram", delivery: "История доставки", payments: "История платежей",
   "telegram-admins": "Администраторы в Telegram", proxy: "Прокси Telegram", email: "Почта для отправки книги",
+  "payment-help": "Подключение оплаты",
 };
+
+function supportView(store, config, page, feedback, params) {
+  return renderSupport(store, config, { page, inboxPage: pageNumber(params.get("inboxPage")),
+    threadPage: pageNumber(params.get("threadPage")), selectedChat: params.get("chat"), date, feedback: (id) => feedbackAt(feedback, id) });
+}
 
 function dashboard(store, config, tab, page, feedback, params) {
   const history = historyTabs[tab] ? store.history(historyTabs[tab], (page - 1) * 50, 51) : [];
   const rows = history.slice(0, 50);
   const settings = store.settings();
   const group = activeGroupTab(tab);
-  const nav = navigation(tab, group);
+  const unread = store.supportUnread();
+  const nav = navigation(tab, group, unread);
   const subNav = group === "billing" ? subNavigation(paymentTabs, tab, "Настройки оплаты")
     : group === "telegram-admins" ? subNavigation(telegramTabs, tab, "Настройки Telegram") : "";
   const views = {
@@ -133,14 +143,13 @@ function dashboard(store, config, tab, page, feedback, params) {
     payments: () => table("payments", ["Дата", "Способ", "Сумма", "Статус", "Операция", "Заказ"],
       rows.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), statusCell(item.status), item.external_id, item.order_id]),
       "Платежей пока нет"),
-    messages: () => renderSupport(store, config, { page, inboxPage: pageNumber(params.get("inboxPage")),
-      threadPage: pageNumber(params.get("threadPage")), selectedChat: params.get("chat"), date, feedback: (id) => feedbackAt(feedback, id) }),
+    messages: () => supportView(store, config, page, feedback, params),
     delivery: () => table("delivery", ["Дата", "Канал", "Получатель", "Статус", "Попытки", "Ошибка"],
       rows.map((item) => [date(item.recorded_at), channelLabel(item.channel), item.destination, statusCell(item.state), item.attempts, item.error]),
       "Отправок пока нет"),
     audit: () => table("audit", ["Дата", "Действие", "Объект"],
       rows.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]), "Событий пока нет"),
-    "telegram-admins": () => renderTelegramAdmins(store.telegramAdmins()),
+    "telegram-admins": () => renderTelegramAdmins(store, config, date),
     proxy: () => table("proxy", ["Маршрут", "Задержка, мс", "Сбоев подряд"],
       (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]), "Данных о прокси пока нет"),
     config: () => `
@@ -222,7 +231,7 @@ function dashboard(store, config, tab, page, feedback, params) {
       <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
     <div class="admin-layout">
       <aside class="admin-rail">${nav}</aside>
-      <details class="admin-menu"><summary>Разделы панели<span class="admin-chevron" aria-hidden="true"></span></summary>${nav}</details>
+      <details class="admin-menu"><summary><span class="admin-menu-label">Разделы панели ${unreadBadge(unread)}</span><span class="admin-chevron" aria-hidden="true"></span></summary>${nav}</details>
       <main class="admin-content" id="admin-content" tabindex="-1">
         ${subNav}
         <section class="admin-page${longTabs.has(tab) ? "" : " admin-form-page"}" id="${tab}" aria-labelledby="${tab}-heading">
@@ -250,23 +259,29 @@ const messages = {
   "payment-conflict": "Настройки уже изменились. Проверьте текущие значения и сохраните ещё раз.",
   "stars-invalid": "Укажите целую цену от 1 до 10 000 Stars или оставьте поле пустым для расчёта из рублей.",
   "reply-invalid": "Введите сообщение длиной от 1 до 2 000 символов.",
-  "reply-queued": "Ответ в очереди. Нажмите «Обновить», чтобы проверить отправку.",
+  "reply-queued": "Ответ в очереди. Статус обновится в чате.",
+  "support-read": "Сообщения отмечены прочитанными",
   "telegram-admin-invalid": "Скопируйте числовой Telegram ID из ответа бота на команду /myid.",
   "telegram-admin-added": "Администратор добавлен.",
   "telegram-admin-removed": "Доступ к уведомлениям удалён.",
+  "telegram-admin-test": "Тестовое сообщение в очереди. Обновите страницу, чтобы проверить статус.",
+  "telegram-admin-test-invalid": "Подключите бота и добавьте Telegram ID получателя.",
 };
 
 export function adminGet(request) {
   const { config, store } = runtime();
   if (!adminReady(config)) return new Response(null, { status: 404, headers: privateHeaders });
-  if (!authorized(request, config)) return login();
   const params = new URL(request.url).searchParams;
+  const updates = params.get("updates") === "1";
+  if (!authorized(request, config)) return updates ? json({ error: "session" }, 401) : login();
   const tab = tabForSection(params.get("tab")) || tabForSection(params.get("section")) || (params.has("chat") ? "messages" : "orders");
   const page = pageNumber(params.get("page"));
+  if (updates) return json({ unread: store.supportUnread(),
+    inbox: tab === "messages" ? supportView(store, config, page, undefined, params) : undefined });
   const result = params.get("result");
   const feedback = Object.hasOwn(messages, result) ? {
     id: params.get("section") || "", text: messages[result],
-    error: !["saved", "queued", "reply-queued", "telegram-admin-added", "telegram-admin-removed"].includes(result),
+    error: !["saved", "queued", "reply-queued", "support-read", "telegram-admin-added", "telegram-admin-removed", "telegram-admin-test"].includes(result),
   } : undefined;
   return dashboard(store, config, tab, page, feedback, params);
 }
@@ -302,10 +317,12 @@ export async function adminPost(request) {
     const page = pageNumber(form.get("page"));
     const params = new URLSearchParams();
     if (page > 1) params.set("page", String(page));
-    if (section === "#reply") {
+    if (section === "#reply" || section === "#messages") {
       if (validTelegramId(form.get("chat"))) params.set("chat", form.get("chat"));
       const inboxPage = pageNumber(form.get("inboxPage"));
       if (inboxPage > 1) params.set("inboxPage", String(inboxPage));
+      const threadPage = pageNumber(form.get("threadPage"));
+      if (threadPage > 1) params.set("threadPage", String(threadPage));
     }
     if (section) params.set("section", section.slice(1));
     params.set("result", result);
@@ -356,6 +373,10 @@ export async function adminPost(request) {
       if (!store.setTelegramAdmin(form.get("telegramId"), add)) return back("telegram-admin-invalid", "#telegram-admins");
       return back(add ? "telegram-admin-added" : "telegram-admin-removed", "#telegram-admins");
     }
+    if (verb === "telegram-admin-test") {
+      return back(config.telegramToken && store.testAdminNotice(form.get("telegramId"))
+        ? "telegram-admin-test" : "telegram-admin-test-invalid", "#telegram-admins");
+    }
     if (verb === "payment-stars") {
       const fixed = form.get("starsAmount");
       const rate = form.get("starKopeks");
@@ -391,12 +412,15 @@ export async function adminPost(request) {
       return back(config.telegramToken && store.queueSupportReply(chat, text, form.get("requestId") || randomUUID())
         ? "reply-queued" : "reply-invalid", "#reply");
     }
+    if (verb === "support-read") {
+      return back(store.markSupportRead(form.get("chat"), Number(form.get("through"))) ? "support-read" : "invalid", "#messages");
+    }
     if (verb === "note" || verb === "send") return back("invalid", "#orders");
   } catch {
     const section = { marketing: "#marketing", conversions: "#marketing", upload: "#book-file",
       "sale-terms": "#terms", settings: "#config", "payment-price": "#billing", "payment-stars": "#stars",
-      "telegram-admin-add": "#telegram-admins", "telegram-admin-remove": "#telegram-admins",
-      reply: "#reply", note: "#orders", send: "#orders" }[verb];
+      "telegram-admin-add": "#telegram-admins", "telegram-admin-remove": "#telegram-admins", "telegram-admin-test": "#telegram-admins",
+      reply: "#reply", "support-read": "#messages", note: "#orders", send: "#orders" }[verb];
     const error = { upload: "upload", "sale-terms": "terms-invalid", "payment-stars": "stars-invalid" }[verb];
     return back(error || "invalid", section);
   }

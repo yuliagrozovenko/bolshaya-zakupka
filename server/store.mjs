@@ -66,7 +66,13 @@ CREATE TABLE IF NOT EXISTS chats (
 );
 CREATE INDEX IF NOT EXISTS chats_recent ON chats(created_at DESC);
 CREATE INDEX IF NOT EXISTS chats_thread ON chats(telegram_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS support_incoming (
+  id INTEGER PRIMARY KEY, telegram_id TEXT NOT NULL, message_id TEXT NOT NULL, read_at INTEGER,
+  UNIQUE(telegram_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS support_unread ON support_incoming(telegram_id, id) WHERE read_at IS NULL;
 CREATE INDEX IF NOT EXISTS outbox_support ON outbox(destination, created_at) WHERE kind = 'support';
+CREATE INDEX IF NOT EXISTS outbox_admin_notice ON outbox(destination, created_at) WHERE kind = 'admin-notice';
 CREATE TABLE IF NOT EXISTS telegram_email_drafts (
   telegram_id TEXT PRIMARY KEY, id TEXT NOT NULL, stars INTEGER NOT NULL, expires_at INTEGER NOT NULL
 );
@@ -83,12 +89,12 @@ CREATE TABLE IF NOT EXISTS throttle (
 
 const historyQueries = {
   orders: `SELECT o.*, a.campaigns FROM orders o LEFT JOIN order_attribution a ON a.order_id = o.id
-    ORDER BY o.created_at DESC`,
-  payments: "SELECT * FROM payments ORDER BY recorded_at DESC",
-  chats: "SELECT * FROM chats ORDER BY created_at DESC",
+    ORDER BY o.created_at DESC, o.rowid DESC`,
+  payments: "SELECT * FROM payments ORDER BY recorded_at DESC, rowid DESC",
+  chats: "SELECT * FROM chats ORDER BY created_at DESC, rowid DESC",
   deliveries: `SELECT id, order_id, channel, destination, kind, mode, state, attempts, error, created_at, sent_at
-    FROM outbox ORDER BY created_at DESC`,
-  files: "SELECT * FROM files ORDER BY created_at DESC",
+    FROM outbox ORDER BY created_at DESC, rowid DESC`,
+  files: "SELECT * FROM files ORDER BY created_at DESC, rowid DESC",
   audit: "SELECT * FROM audit ORDER BY id DESC",
 };
 
@@ -143,6 +149,19 @@ export function createStore(directory) {
   function writeSetting(key, value) {
     run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       key, JSON.stringify(value));
+  }
+
+  if (!get("SELECT 1 FROM settings WHERE key = 'supportInboxInitialized'")) {
+    transaction(() => {
+      if (get("SELECT 1 FROM settings WHERE key = 'supportInboxInitialized'")) return;
+      run(`INSERT OR IGNORE INTO support_incoming (telegram_id, message_id)
+        SELECT telegram_id, message_id FROM chats
+        WHERE direction = 'in' AND (instr(body, '/') <> 1)
+        AND body NOT IN ('Возврат Telegram Stars', 'Оплата Telegram Stars', 'Уведомление об оплате',
+          'Открыта поддержка', 'Указан email для доставки', 'Привязка покупки с сайта')
+        ORDER BY rowid`);
+      writeSetting("supportInboxInitialized", true);
+    });
   }
 
   function audit(event, subject) {
@@ -331,13 +350,21 @@ export function createStore(directory) {
     });
   }
 
-  function queueAdminNotice(telegramId, key, text, page) {
+  function queueAdminNotice(telegramId, key, text, page, chat = null) {
     enqueue({ channel: "telegram", destination: telegramId, kind: "admin-notice",
-      body: JSON.stringify({ text, page }), dedupe: `admin-notice:${telegramId}:${key}` });
+      body: JSON.stringify({ text, page, chat }), dedupe: `admin-notice:${telegramId}:${key}` });
   }
 
-  function notifyTelegramAdmins(key, text, page) {
-    for (const id of telegramAdmins()) queueAdminNotice(id, key, text, page);
+  function notifyTelegramAdmins(key, text, page, chat = null) {
+    for (const id of telegramAdmins()) queueAdminNotice(id, key, text, page, chat);
+  }
+
+  function testAdminNotice(id) {
+    return transaction(() => {
+      if (!validTelegramId(id) || !isTelegramAdmin(id)) return false;
+      queueAdminNotice(id, `test:${randomUUID()}`, "Проверка уведомлений магазина «Большая закупка»", "#telegram-admins");
+      return true;
+    });
   }
 
   function queueDelivery(purchase, channel, { mode, reason = "payment", once = true } = {}) {
@@ -474,9 +501,11 @@ export function createStore(directory) {
 
   function logSupportMessage(telegramId, messageId, body) {
     transaction(() => {
-      if (logChat(telegramId, messageId, "in", body).changes) {
-        notifyTelegramAdmins(`support:${telegramId}:${messageId}`, "Новое сообщение в поддержку магазина", "#messages");
-      }
+      const saved = logChat(telegramId, messageId, "in", body);
+      if (!saved.changes) return;
+      run("INSERT INTO support_incoming (telegram_id, message_id) VALUES (?, ?)", telegramId, String(messageId));
+      const preview = body.length > 600 ? body.slice(0, 600) + "…" : body;
+      notifyTelegramAdmins(`support:${telegramId}:${messageId}`, "Новое сообщение в поддержку\n\n" + preview, "#messages", telegramId);
     });
   }
 
@@ -490,17 +519,40 @@ export function createStore(directory) {
       SELECT c.telegram_id, c.recent, (
         SELECT substr(body, 1, 120) FROM chats WHERE telegram_id = c.telegram_id AND direction = 'in'
         ORDER BY created_at DESC, rowid DESC LIMIT 1
-      ) AS preview FROM contacts c ORDER BY c.recent DESC, c.telegram_id LIMIT 11 OFFSET ?`, (page - 1) * 10);
+      ) AS preview, (SELECT count(*) FROM support_incoming i WHERE i.telegram_id = c.telegram_id AND i.read_at IS NULL) AS unread
+      FROM contacts c ORDER BY c.recent DESC, c.telegram_id LIMIT 11 OFFSET ?`, (page - 1) * 10);
   }
 
   function supportThread(chat, page) {
     return all(`SELECT * FROM (
-        SELECT direction, body, created_at, NULL AS state, NULL AS error, rowid AS position
-          FROM chats WHERE telegram_id = ?
+        SELECT c.direction, c.body, c.created_at, NULL AS state, NULL AS error, c.rowid AS position,
+          CASE WHEN i.read_at IS NULL THEN i.id END AS unread
+          FROM chats c LEFT JOIN support_incoming i
+            ON c.direction = 'in' AND i.telegram_id = c.telegram_id AND i.message_id = c.message_id
+          WHERE c.telegram_id = ?
         UNION ALL
-        SELECT 'out', json_extract(body, '$.text'), created_at, state, error, rowid
+        SELECT 'out', json_extract(body, '$.text'), created_at, state, error, rowid, NULL
           FROM outbox WHERE kind = 'support' AND destination = ? AND state <> 'sent'
       ) ORDER BY created_at DESC, position DESC LIMIT 31 OFFSET ?`, chat, chat, (page - 1) * 30);
+  }
+
+  const supportUnread = () => get("SELECT count(*) AS total FROM support_incoming WHERE read_at IS NULL").total;
+
+  const newestSupport = () => all(`SELECT substr(c.body, 1, 360) AS preview
+    FROM support_incoming i JOIN chats c ON c.telegram_id = i.telegram_id AND c.message_id = i.message_id AND c.direction = 'in'
+    WHERE i.read_at IS NULL ORDER BY i.id DESC LIMIT 5`);
+
+  function markSupportRead(chat, through) {
+    if (!validTelegramId(chat) || !Number.isSafeInteger(through) || through < 1) return false;
+    if (!get("SELECT 1 FROM support_incoming WHERE id = ? AND telegram_id = ?", through, chat)) return false;
+    run(`UPDATE support_incoming SET read_at = ?
+      WHERE telegram_id = ? AND read_at IS NULL AND id <= ?`, Date.now(), chat, through);
+    return true;
+  }
+
+  function adminNoticeStatus(id) {
+    return get(`SELECT state, error, created_at, sent_at FROM outbox
+      WHERE kind = 'admin-notice' AND destination = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, id);
   }
 
   function queueSupportReply(chat, text, requestId) {
@@ -562,8 +614,8 @@ export function createStore(directory) {
     refund, approveStars, claim, addEmail, addBuyerEmail, telegramOrderPage, recoverEmail, sendManually, noteOrder, logChat,
     queueStarsInvoice, hasInvoice, promptForEmail, emailDraft,
     clearEmailDraft: (id) => run("DELETE FROM telegram_email_drafts WHERE telegram_id = ?", id),
-    hasChat, supportContacts, supportThread, queueSupportReply, finishSupportReply, logSupportMessage,
-    telegramAdmins, isTelegramAdmin, setTelegramAdmin, queueAdminNotice,
+    hasChat, supportContacts, supportThread, supportUnread, newestSupport, markSupportRead, queueSupportReply, finishSupportReply, logSupportMessage,
+    telegramAdmins, isTelegramAdmin, setTelegramAdmin, queueAdminNotice, testAdminNotice, adminNoticeStatus,
     telegramSales: () => all(`SELECT currency, COUNT(*) AS orders, SUM(amount) AS total FROM orders
       WHERE status = 'paid' AND test = 0 AND paid_at >= ? GROUP BY currency ORDER BY currency`, Date.now() - day),
     enqueue, takeDelivery, finishDelivery, allow,

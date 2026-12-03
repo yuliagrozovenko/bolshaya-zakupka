@@ -43,9 +43,11 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
           return true;
         }
         if (!telegram) throw new Error("Telegram пока не настроен");
-        const { text, page } = JSON.parse(job.body);
+        const { text, page, chat } = JSON.parse(job.body);
+        const tab = tabForSection(page?.slice(1)) || "orders";
         const reply_markup = config.origin.startsWith("https:")
-          ? { inline_keyboard: [[{ text: "Открыть панель продавца", url: config.origin + adminUrl(tabForSection(page?.slice(1)) || "orders") }]] }
+          ? { inline_keyboard: [[{ text: chat ? "Открыть чат в админке" : "Открыть панель продавца",
+            url: config.origin + adminUrl(tab, chat ? { chat } : {}) }]] }
           : undefined;
         await telegram.call("sendMessage", { text, chat_id: job.destination, reply_markup });
       } else if (job.kind === "support") {

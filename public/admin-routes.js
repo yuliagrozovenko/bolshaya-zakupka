@@ -12,6 +12,7 @@ export const menuGroups = [
 
 export const paymentTabs = [
   ["billing", "Цена на сайте"], ["yoomoney", "ЮMoney"], ["yookassa", "ЮKassa"], ["stars", "Telegram Stars"],
+  ["payment-help", "Как подключить"],
 ];
 export const telegramTabs = [["telegram-admins", "Администраторы"], ["proxy", "Прокси"]];
 

@@ -30,11 +30,15 @@ assert(adminKey);
 const adminCookie = `zakupka_admin=${adminKey}`;
 const viewAdmin = async (tab) => (await fetchPage(`/admin?tab=${tab}`, { headers: { Cookie: adminCookie } })).text();
 const adminSections = (markup) => Array.from(markup.matchAll(/<section class="admin-page[^"]*" id="([^"]+)"/g), (match) => match[1]);
-for (const tab of ["orders", "payments", "messages", "delivery", "audit", "billing", "yoomoney", "yookassa", "stars",
+for (const tab of ["orders", "payments", "messages", "delivery", "audit", "billing", "yoomoney", "yookassa", "stars", "payment-help",
   "book-file", "terms", "config", "email", "telegram-admins", "proxy", "marketing"]) {
   assert.deepEqual(adminSections(await viewAdmin(tab)), [tab]);
 }
 assert.deepEqual(adminSections(await viewAdmin("unknown")), ["orders"]);
+const paymentGuide = await viewAdmin("payment-help");
+assert(paymentGuide.includes(`${origin}/api/payments/yoomoney`) && paymentGuide.includes(`${origin}/api/payments/yookassa`));
+assert(paymentGuide.includes("https://t.me/BotFather") && paymentGuide.includes("payment.succeeded"));
+assert.equal((await fetchPage("/admin?updates=1&tab=messages")).status, 401);
 assert.equal((await fetchPage("/terms")).status, 404);
 assert.equal((await fetchPage("/admin/terms")).headers.get("location"), "/admin");
 const draft = await fetchPage("/admin/terms", { headers: { Cookie: adminCookie } });

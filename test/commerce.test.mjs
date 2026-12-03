@@ -42,6 +42,30 @@ function yoomoneyProof(fields) {
   return content + "&sign=" + createHmac("sha256", "demo").update(content).digest("hex");
 }
 
+test("legacy support messages are visible and a question during email entry is saved", async (t) => {
+  const { store } = await fixture(t);
+  const buyer = "12014";
+  store.logChat(buyer, 1, "in", "/start");
+  store.logChat(buyer, 2, "in", "Ссылка на скачивание истекла");
+  store.db.prepare("DELETE FROM settings WHERE key = 'supportInboxInitialized'").run();
+  const reopened = createStore(store.directory);
+  try {
+    assert.equal(reopened.supportUnread(), 1);
+    assert.equal(reopened.supportThread(buyer, 1).filter((entry) => entry.unread).length, 1);
+    reopened.promptForEmail({ telegramId: buyer, stars: 400, updateId: 3, prompt: () => ({ text: "Укажите email" }) });
+    await handleTelegramUpdate({
+      update_id: 4, message: { message_id: 4, chat: { id: Number(buyer), type: "private" },
+        from: { id: Number(buyer) }, text: "Помогите открыть книгу" },
+    }, { config, store: reopened });
+    assert.equal(reopened.supportUnread(), 2);
+    assert(reopened.emailDraft(buyer));
+    const newest = reopened.supportThread(buyer, 1).find((entry) => entry.body === "Помогите открыть книгу");
+    assert(newest.unread);
+    assert(reopened.markSupportRead(buyer, newest.unread));
+    assert.equal(reopened.supportUnread(), 0);
+  } finally { reopened.db.close(); }
+});
+
 test("ЮKassa keeps the account that created a payment when the active provider changes", async (t) => {
   const { store } = await fixture(t);
   const base = { ...config, adminSessionSecret: "configured-fixture-session-secret-for-payment-settings",

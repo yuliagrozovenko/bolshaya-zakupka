@@ -117,15 +117,28 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
 
   const text = message?.text?.trim();
   if (!text) {
-    if (message?.message_id) store.logSupportMessage(sender, message.message_id, "Сообщение с вложением");
+    if (message?.message_id) {
+      const caption = message.caption?.trim();
+      store.logSupportMessage(sender, message.message_id, caption ? `Вложение: ${caption}` : "Сообщение с вложением");
+    }
     return;
   }
   const [raw, argument] = text.split(/\s+/, 2);
   const command = raw.split("@")[0];
   if (command === "/myid") { send(`Ваш Telegram ID: ${sender}`); return; }
-  if (command === "/admin") {
+  if (command === "/admin" || command === "/inbox") {
     if (store.isTelegramAdmin(sender)) {
-      store.queueAdminNotice(sender, `summary:${update.update_id}`, telegramSalesSummary(store.telegramSales()), "#orders");
+      const unread = store.supportUnread();
+      if (command === "/inbox") {
+        const latest = store.newestSupport().map(({ preview }) => preview);
+        const text = unread
+          ? `Непрочитанных сообщений: ${unread}\n\n${latest.join("\n\n")}`
+          : "Непрочитанных сообщений в поддержке нет.";
+        store.queueAdminNotice(sender, `inbox:${update.update_id}`, text, "#messages");
+      } else {
+        const summary = telegramSalesSummary(store.telegramSales()) + `\n\nНепрочитанных сообщений: ${unread} · /inbox`;
+        store.queueAdminNotice(sender, `summary:${update.update_id}`, summary, "#orders");
+      }
     } else {
       send("Доступ к сводке магазина не подключён. Команда /myid покажет ваш Telegram ID.");
     }
@@ -137,7 +150,7 @@ export async function handleTelegramUpdate(update, { config, store, telegram }) 
     return;
   }
   const draft = !text.startsWith("/") && store.emailDraft(sender);
-  if (draft) {
+  if (draft && (validEmail(text) || /^\S*@\S*$/.test(text))) {
     if (!mailOptions(config, settings)) {
       send("Доставка по email сейчас недоступна. Книга придёт в Telegram.", skipEmail(draft.id));
     } else if (validEmail(text)) {

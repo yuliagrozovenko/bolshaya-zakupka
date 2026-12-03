@@ -3,6 +3,7 @@ import { paymentConfig, receiptSubjects } from "./payment-settings.mjs";
 import { webMethods } from "./payments.mjs";
 import { starsReady } from "./stars.mjs";
 import { starsFor } from "./store.mjs";
+import { paymentAddress, paymentGuide } from "./admin-payment-guide.mjs";
 
 const option = (value, label, active) =>
   `<option value="${esc(value)}"${active === value ? " selected" : ""}>${esc(label)}</option>`;
@@ -35,6 +36,7 @@ function starsForm(config, settings) {
 }
 
 export function paymentForms(tab, config, store, settings) {
+  if (tab === "payment-help") return paymentGuide(config);
   if (tab === "stars") return starsForm(config, settings);
   if (tab === "billing") return `<form method="post">
     <input type="hidden" name="action" value="payment-price">
@@ -46,11 +48,9 @@ export function paymentForms(tab, config, store, settings) {
   const revision = esc(profile.paymentProfileId ?? "");
   const formFields = (action) =>
     `<input type="hidden" name="action" value="${action}"><input type="hidden" name="revision" value="${revision}">`;
-  const notice = (name, path) => `<div class="admin-endpoint">
-    <span>${name}</span><code>${esc(config.origin + path)}</code></div>`;
   if (tab === "yoomoney") return `
       <p class="field-hint">${methods.some((method) => method.name === "wallet") ? "Карта и кошелёк доступны на сайте" : "ЮMoney недоступен покупателям"}</p>
-      ${notice("Адрес для HTTP-уведомлений", "/api/payments/yoomoney")}
+      ${paymentAddress(config.origin, "yoomoney")}
       <form method="post">${formFields("payment-yoomoney")}
         ${checkbox("moneyEnabled", profile.yooMoneyEnabled, "Принимать оплату через ЮMoney")}
         <div class="fields">
@@ -65,7 +65,7 @@ export function paymentForms(tab, config, store, settings) {
   if (!Object.hasOwn(subjectOptions, subject)) subjectOptions[subject] = subject;
   return `
       <p class="field-hint">${methods.some((method) => method.name === "card") ? (profile.yooKassaMode === "test" ? "На сайте доступна тестовая оплата" : "Оплата картой через ЮKassa доступна на сайте") : "ЮKassa недоступна покупателям"}</p>
-      ${notice("Адрес для уведомлений API", "/api/payments/yookassa")}
+      ${paymentAddress(config.origin, "yookassa")}
       <form method="post">${formFields("payment-yookassa")}
         ${checkbox("kassaEnabled", profile.yooKassaEnabled, "Принимать оплату через ЮKassa")}
         <div class="fields">

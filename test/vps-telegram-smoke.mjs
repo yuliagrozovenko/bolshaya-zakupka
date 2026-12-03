@@ -116,6 +116,9 @@ if (process.argv[2] === "buy") {
   await updates(message(observer, { text: "/admin" }));
   const summary = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Продажи за последние 24 часа"));
   assert.equal(summary.reply_markup.inline_keyboard[0][0].url, `${origin}/admin?tab=orders`);
+  const testNotice = await post("/admin", new URLSearchParams({ action: "telegram-admin-test", telegramId: String(observer) }), admin);
+  assert.match(testNotice.headers.get("location"), /result=telegram-admin-test/);
+  await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Проверка уведомлений"));
   const supportBuyer = 12014;
   const question = "Как скачать книгу после покупки?";
   const reply = "Откройте «Мои покупки» и нажмите «Скачать книгу».";
@@ -123,11 +126,26 @@ if (process.argv[2] === "buy") {
   await updates(message(supportBuyer, { text: question }));
   await call("sendMessage", (params) => String(params.chat_id) === String(supportBuyer) && params.text.includes("Ответ придёт"));
   const notice = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Новое сообщение"));
-  assert(!notice.text.includes(question));
-  assert.equal(notice.reply_markup.inline_keyboard[0][0].url, `${origin}/admin?tab=messages`);
+  assert(notice.text.includes(question));
+  assert.equal(notice.reply_markup.inline_keyboard[0][0].url, `${origin}/admin?tab=messages&chat=${supportBuyer}`);
   const supportPath = `/admin?chat=${supportBuyer}`;
   const thread = await (await request(supportPath, { headers: admin })).text();
   assert(thread.includes(question));
+  const supportUpdates = async () => (await request(supportPath + "&updates=1", { headers: admin })).json();
+  const firstUpdate = await supportUpdates();
+  assert.equal(firstUpdate.unread, 1);
+  assert(firstUpdate.inbox.includes(question));
+  await updates(message(observer, { text: "/inbox" }));
+  const inbox = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Непрочитанных сообщений: 1"));
+  assert(inbox.text.includes(question));
+  assert.equal(inbox.reply_markup.inline_keyboard[0][0].url, `${origin}/admin?tab=messages`);
+  const through = firstUpdate.inbox.match(/name="through" value="(\d+)"/)?.[1];
+  assert(through);
+  await updates(message(supportBuyer, { text: "Уточнение к вопросу о скачивании" }));
+  await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.includes("Уточнение к вопросу"));
+  const marked = await post(supportPath, new URLSearchParams({ action: "support-read", chat: String(supportBuyer), through }), admin);
+  assert.match(marked.headers.get("location"), /chat=12014.*result=support-read#messages/);
+  assert.equal((await supportUpdates()).unread, 1);
   const replyForm = { action: "reply", chat: String(supportBuyer), text: reply, requestId: randomUUID() };
   for (let attempt = 0; attempt < 2; attempt++) {
     const queued = await post("/admin", new URLSearchParams(replyForm), admin);
