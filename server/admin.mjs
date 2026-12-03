@@ -10,6 +10,7 @@ import { parseSaleTerms, termsPublished } from "./terms.mjs";
 import { paymentForms } from "./admin-payments.mjs";
 import { renderSupport, renderTelegramAdmins, supportUrl } from "./admin-support.mjs";
 import { PaymentSettingsError, savePaymentSettings } from "./payment-settings.mjs";
+import { activeGroupTab, adminUrl, menuGroups, paymentTabs, tabForSection, tabNames, telegramTabs } from "../public/admin-routes.js";
 
 const dates = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "short", timeStyle: "short", timeZone: "Asia/Novosibirsk",
@@ -44,15 +45,14 @@ const price = (amount, currency) => currency === "RUB"
   : `${amount.toLocaleString("ru-RU")} Stars`;
 const modeOptions = (active) => ["link", "file"].map((item) =>
   `<option value="${item}"${active === item ? " selected" : ""}>${item === "link" ? "Ссылка" : "PDF-файл"}</option>`).join("");
-const groups = [
-  ["Заказы и доставка", [["orders", "Заказы"], ["payments", "Платежи"], ["messages", "Поддержка"], ["delivery", "Доставка"]]],
-  ["Магазин", [["telegram-admins", "Администраторы Telegram"], ["billing", "Настройки оплаты"], ["config", "Доставка и контакты"], ["email", "Почта"], ["book-file", "Файл книги"],
-    ["terms", "Условия покупки"], ["marketing", "SEO и реклама"]]],
-];
-const navigation = () => `<nav class="admin-nav" aria-label="Разделы панели продавца">${groups.map(([label, links]) =>
-  `<div class="admin-nav-group"><p>${label}</p><ul>${links.map(([id, name]) =>
-    `<li><a href="#${id}">${name}</a></li>`).join("")}</ul></div>`).join("")}</nav>`;
+const navLink = ([id, name], current, kind = "page") => `<li><a href="${adminUrl(id)}"${id === current ? ` aria-current="${kind}"` : ""}>${name}</a></li>`;
+const navigation = (current, group) => `<nav class="admin-nav" aria-label="Разделы панели продавца">${menuGroups.map(([label, links]) =>
+  `<div class="admin-nav-group"><p>${label}</p><ul>${links.map((link) =>
+    navLink(link, group, group === current ? "page" : "location")).join("")}</ul></div>`).join("")}</nav>`;
+const subNavigation = (tabs, current, label) => `<nav class="admin-tabs" aria-label="${label}"><ul>${tabs.map((link) =>
+  navLink(link, current)).join("")}</ul></nav>`;
 const brand = '<a class="admin-brand" href="/"><img src="/media/icon.png" width="24" height="24" alt="">Большая закупка</a>';
+const clientScript = '<script src="/admin-navigation.js" type="module"></script>';
 const empty = (text) => `<p class="admin-empty">${text}</p>`;
 const pageNumber = (value) => Math.max(1, Math.min(20_000, Math.floor(Number(value)) || 1));
 const feedbackAt = (feedback, id) => feedback?.id === id
@@ -77,7 +77,7 @@ function login(error = "", status = 200) {
   return html(`<main class="panel admin-login">${brand}<h1>Панель продавца</h1>
     ${error ? `<p class="admin-feedback" role="alert">${esc(error)}</p>` : ""}
     <form method="post">${action("login")}<label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
-      <button>Войти</button></form></main>`, status);
+      <button>Войти</button></form></main>${clientScript}`, status);
 }
 
 function renderOrder(order, settings, page, feedback) {
@@ -111,60 +111,48 @@ function renderOrder(order, settings, page, feedback) {
     </form></div></details>`;
 }
 
-function dashboard(store, config, page, feedback, params) {
-  const data = store.snapshot((page - 1) * 50);
-  const settings = store.settings();
-  const active = settings.fileId ? store.file(settings.fileId) : undefined;
-  const next = Object.values(data).some((items) => items.length === 50);
-  const proxyRows = (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]);
-  const mail = mailFormValues(config, settings);
-  const marketing = settings.marketing || {};
-  const saleTerms = settings.saleTerms || {};
-  const exportDays = exportDates();
-  const nav = navigation();
+const historyTabs = { orders: "orders", payments: "payments", delivery: "deliveries", audit: "audit" };
+const longTabs = new Set(["orders", "payments", "messages", "delivery", "audit"]);
+const pageTitles = {
+  messages: "Поддержка в Telegram", delivery: "История доставки", payments: "История платежей",
+  "telegram-admins": "Администраторы в Telegram", proxy: "Прокси Telegram", email: "Почта для отправки книги",
+};
 
-  return html(`<a class="admin-skip" href="#orders">К заказам</a>
-    <main class="dashboard">
-    <header class="admin-header"><div>${brand}<h1>Панель продавца</h1></div>
-      <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
-    <div class="admin-layout">
-    <aside class="admin-rail">${nav}</aside>
-    <details class="admin-menu"><summary>Разделы панели<span class="admin-chevron" aria-hidden="true"></span></summary>${nav}</details>
-    <div class="admin-content">
-    ${feedbackAt(feedback, "")}
-    <section id="orders" tabindex="-1">
-      <header class="admin-section-heading"><h2>Заказы</h2><p>Время по Новосибирску</p></header>
-      ${feedbackAt(feedback, "orders")}
-      ${data.orders.length ? `<div class="admin-records">
+function dashboard(store, config, tab, page, feedback, params) {
+  const history = historyTabs[tab] ? store.history(historyTabs[tab], (page - 1) * 50, 51) : [];
+  const rows = history.slice(0, 50);
+  const settings = store.settings();
+  const group = activeGroupTab(tab);
+  const nav = navigation(tab, group);
+  const subNav = group === "billing" ? subNavigation(paymentTabs, tab, "Настройки оплаты")
+    : group === "telegram-admins" ? subNavigation(telegramTabs, tab, "Настройки Telegram") : "";
+  const views = {
+    orders: () => rows.length ? `<div class="admin-records">
         <div class="admin-order-labels" aria-hidden="true"><span>Покупатель и дата</span><span>Статус</span><span>Способ</span><span>Сумма</span></div>
-        ${data.orders.map((order) => renderOrder(order, settings, page, feedback)).join("")}</div>` : empty("Заказов пока нет")}
-    </section>
-    <section id="payments"><h2 id="payments-heading">История платежей</h2>
-      ${table("payments", ["Дата", "Способ", "Сумма", "Статус", "Операция", "Заказ"],
-        data.payments.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), statusCell(item.status), item.external_id, item.order_id]),
-        "Платежей пока нет")}
-    </section>
-    ${renderSupport(store, config, { page, inboxPage: pageNumber(params.get("inboxPage")), threadPage: pageNumber(params.get("threadPage")),
-      selectedChat: params.get("chat"), date, feedback: (id) => feedbackAt(feedback, id) })}
-    <section id="delivery"><h2 id="delivery-heading">История доставки</h2>${feedbackAt(feedback, "delivery")}
-      ${table("delivery", ["Дата", "Канал", "Получатель", "Статус", "Попытки", "Ошибка"],
-        data.deliveries.map((item) => [date(item.recorded_at), channelLabel(item.channel), item.destination, statusCell(item.state), item.attempts, item.error]),
-        "Отправок пока нет")}
-    </section>
-    ${page > 1 || next ? `<nav class="admin-pages" aria-label="Страницы истории">
-      ${page > 1 ? `<a href="?page=${page - 1}">Новее</a>` : ""}
-      <span>Страница ${page}</span>${next ? `<a href="?page=${page + 1}">Старее</a>` : ""}</nav>` : ""}
-    ${renderTelegramAdmins(store.telegramAdmins(), feedbackAt(feedback, "telegram-admins"))}
-    ${paymentForms(config, store, settings, (id) => feedbackAt(feedback, id))}
-    <section id="config"><h2>Доставка и контакты</h2>${feedbackAt(feedback, "config")}
+        ${rows.map((order) => renderOrder(order, settings, page, feedback)).join("")}</div>` : empty("Заказов пока нет"),
+    payments: () => table("payments", ["Дата", "Способ", "Сумма", "Статус", "Операция", "Заказ"],
+      rows.map((item) => [date(item.recorded_at), providerName(item.provider), price(item.amount, item.currency), statusCell(item.status), item.external_id, item.order_id]),
+      "Платежей пока нет"),
+    messages: () => renderSupport(store, config, { page, inboxPage: pageNumber(params.get("inboxPage")),
+      threadPage: pageNumber(params.get("threadPage")), selectedChat: params.get("chat"), date, feedback: (id) => feedbackAt(feedback, id) }),
+    delivery: () => table("delivery", ["Дата", "Канал", "Получатель", "Статус", "Попытки", "Ошибка"],
+      rows.map((item) => [date(item.recorded_at), channelLabel(item.channel), item.destination, statusCell(item.state), item.attempts, item.error]),
+      "Отправок пока нет"),
+    audit: () => table("audit", ["Дата", "Действие", "Объект"],
+      rows.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]), "Событий пока нет"),
+    "telegram-admins": () => renderTelegramAdmins(store.telegramAdmins()),
+    proxy: () => table("proxy", ["Маршрут", "Задержка, мс", "Сбоев подряд"],
+      (settings.proxyHealth || []).map((proxy) => [proxy.label, proxy.latencyMs, proxy.failures]), "Данных о прокси пока нет"),
+    config: () => `
       <form method="post">${action("settings")}<div class="fields">
         <label>Формат отправки на email<select name="emailMode">${modeOptions(settings.emailMode)}</select></label>
         <label>Формат отправки в Telegram<select name="telegramMode">${modeOptions(settings.telegramMode)}</select></label>
         <label>Контакт поддержки<input name="support" maxlength="200" value="${esc(settings.support)}"></label>
         <label>Внешняя ссылка на условия<input type="url" name="termsUrl" maxlength="400" value="${esc(settings.termsUrl)}"></label>
-      </div><button>Сохранить доставку и контакты</button></form>
-      <div class="admin-subsection" id="email"><h3>Почта для отправки книги</h3>
-      ${feedbackAt(feedback, "email")}
+      </div><button>Сохранить настройки</button></form>`,
+    email: () => {
+      const mail = mailFormValues(config, settings);
+      return `
       <p class="field-hint">${mailOptions(config, settings) ? `Адрес отправителя · ${esc(mail.from)}` : "Доставка на email выключена"}</p>
       <form method="post">${action("mail")}
         <label class="inline"><input name="smtpEnabled" type="checkbox" value="1"${mail.enabled ? " checked" : ""}> Включить отправку по email</label>
@@ -181,23 +169,21 @@ function dashboard(store, config, page, feedback, params) {
         <label>Текст письма после оплаты<textarea name="emailBody" rows="5" maxlength="4000">${esc(mail.body)}</textarea></label>
         <p class="field-hint">Вставьте <code>{link}</code> туда, где должна быть ссылка на заказ</p>
         <button>Сохранить настройки почты</button>
-      </form></div>
-      <div class="admin-subsection" id="book-file"><h3>Файл для новых заказов</h3>${feedbackAt(feedback, "book-file")}
-      ${active ? `<figure class="admin-book">
+      </form>`;
+    },
+    "book-file": () => {
+      const active = settings.fileId ? store.file(settings.fileId) : undefined;
+      return `${active ? `<figure class="admin-book">
         <img src="/media/cover.webp" width="72" height="102" alt="Обложка «Большая закупка»" loading="lazy">
         <figcaption><strong>${esc(active.name)}</strong><small>Загружен ${esc(date(active.created_at))}</small></figcaption>
       </figure>` : empty("Файл ещё не загружен")}
       <form method="post" enctype="multipart/form-data">${action("upload")}
         <label>PDF до 20 МБ<input name="pdf" type="file" accept=".pdf,application/pdf" required></label>
-        <button>${active ? "Заменить файл" : "Загрузить файл"}</button></form></div>
-      <div class="admin-subsection"><h3 id="proxy-heading">Прокси Telegram</h3>
-      ${table("proxy", ["Маршрут", "Задержка, мс", "Сбоев подряд"], proxyRows, "Данных о прокси пока нет")}</div>
-      <div class="admin-subsection"><h3 id="audit-heading">Журнал событий</h3>
-      ${table("audit", ["Дата", "Действие", "Объект"],
-        data.audit.map((item) => [date(item.created_at), eventNames[item.event] || item.event, item.subject]), "Событий пока нет")}</div>
-    </section>
-    <section id="terms"><h2>Условия покупки книги</h2>${feedbackAt(feedback, "terms")}
-      <p>${termsPublished(config, settings) ? '<a href="/terms">Открыть опубликованные условия</a>' : '<a href="/admin/terms">Открыть черновик условий</a>'}</p>
+        <button>${active ? "Заменить файл" : "Загрузить файл"}</button></form>`;
+    },
+    terms: () => {
+      const saleTerms = settings.saleTerms || {};
+      return `<p>${termsPublished(config, settings) ? '<a href="/terms">Открыть опубликованные условия</a>' : '<a href="/admin/terms">Открыть черновик условий</a>'}</p>
       <form method="post">${action("sale-terms")}<div class="fields">
         <label>ФИО продавца<input name="sellerName" maxlength="120" value="${esc(saleTerms.name)}" aria-describedby="seller-public"><span class="field-hint" id="seller-public">Будет видно покупателям в условиях покупки</span></label>
         <label>ИНН продавца (необязательно)<input name="sellerInn" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" value="${esc(saleTerms.inn)}"></label>
@@ -206,10 +192,12 @@ function dashboard(store, config, page, feedback, params) {
         <p class="field-hint">Если поле пустое, в условиях появится контакт из настроек или ссылка на бота магазина</p>
         <label class="inline"><input name="publishTerms" type="checkbox" value="1"${saleTerms.enabled ? " checked" : ""}> Опубликовать условия на сайте и в Telegram</label>
         <button>Сохранить условия</button>
-      </form>
-    </section>
-    <section id="marketing"><h2>SEO и реклама</h2>${feedbackAt(feedback, "marketing")}
-      <form method="post">${action("marketing")}<div class="fields">
+      </form>`;
+    },
+    marketing: () => {
+      const marketing = settings.marketing || {};
+      const exportDays = exportDates();
+      return `<form method="post">${action("marketing")}<div class="fields">
         <label>Номер счётчика Яндекс Метрики<input name="counter" inputmode="numeric" pattern="[1-9][0-9]{0,14}" maxlength="15" value="${esc(marketing.counter)}"></label>
         <label>Код подтверждения Яндекс Вебмастера<input name="yandex" maxlength="160" value="${esc(marketing.yandex)}"></label>
         <label>Код подтверждения Google Search Console<input name="google" maxlength="160" value="${esc(marketing.google)}"></label>
@@ -218,10 +206,34 @@ function dashboard(store, config, page, feedback, params) {
       <p class="admin-links"><a href="/sitemap.xml">Карта сайта</a><span>Цель в Метрике · <code>${purchaseGoal}</code></span></p>
       ${marketing.counter ? `<form method="post" class="admin-inline">${action("conversions")}
         <label>Дата оплаты по Новосибирску<input name="day" type="date" min="${exportDays.first}" max="${exportDays.last}" value="${exportDays.yesterday}" required></label>
-        <button class="secondary">Скачать покупки в CSV</button></form>` : '<p class="field-hint">Укажите номер счётчика, чтобы включить аналитику и выгрузку покупок</p>'}
-    </section>
-    </div></div>
-    </main><script src="/admin-navigation.js" defer></script>`);
+        <button class="secondary">Скачать покупки в CSV</button></form>` : '<p class="field-hint">Укажите номер счётчика, чтобы включить аналитику и выгрузку покупок</p>'}`;
+    },
+  };
+  const title = pageTitles[tab] ?? tabNames[tab];
+  const next = history.length > 50;
+  const pager = historyTabs[tab] && (page > 1 || next) ? `<nav class="admin-pages admin-history-pages" aria-label="Страницы раздела">
+    ${page > 1 ? `<a href="${esc(adminUrl(tab, { page: page - 1 }))}">Новее</a>` : ""}
+    <span>Страница ${page}</span>${next ? `<a href="${esc(adminUrl(tab, { page: page + 1 }))}">Старее</a>` : ""}</nav>` : "";
+  const content = group === "billing" ? paymentForms(tab, config, store, settings) : views[tab]();
+
+  return html(`<div class="dashboard" data-admin-tab="${tab}">
+    <a class="admin-skip" href="#admin-content">К содержанию</a>
+    <header class="admin-header"><div>${brand}<span>Панель продавца</span></div>
+      <form method="post">${action("logout")}<button class="secondary">Выйти</button></form></header>
+    <div class="admin-layout">
+      <aside class="admin-rail">${nav}</aside>
+      <details class="admin-menu"><summary>Разделы панели<span class="admin-chevron" aria-hidden="true"></span></summary>${nav}</details>
+      <main class="admin-content" id="admin-content" tabindex="-1">
+        ${subNav}
+        <section class="admin-page${longTabs.has(tab) ? "" : " admin-form-page"}" id="${tab}" aria-labelledby="${tab}-heading">
+          <header class="admin-section-heading"><h1 id="${tab}-heading">${title}</h1>
+            ${historyTabs[tab] ? "<p>Время по Новосибирску</p>" : ""}</header>
+          ${feedbackAt(feedback, "")}${feedbackAt(feedback, tab)}
+          ${content}
+          ${pager}
+        </section>
+      </main>
+    </div></div>${clientScript}`);
 }
 
 const messages = {
@@ -236,6 +248,7 @@ const messages = {
   "kassa-required": "Чтобы включить ЮKassa, укажите идентификатор магазина и ключ API для выбранного режима.",
   "kassa-mode": "Проверьте, что ключ соответствует режиму. Для боевого режима выберите, кто выдаёт чек.",
   "payment-conflict": "Настройки уже изменились. Проверьте текущие значения и сохраните ещё раз.",
+  "stars-invalid": "Укажите целую цену от 1 до 10 000 Stars или оставьте поле пустым для расчёта из рублей.",
   "reply-invalid": "Введите сообщение длиной от 1 до 2 000 символов.",
   "reply-queued": "Ответ в очереди. Нажмите «Обновить», чтобы проверить отправку.",
   "telegram-admin-invalid": "Скопируйте числовой Telegram ID из ответа бота на команду /myid.",
@@ -248,13 +261,14 @@ export function adminGet(request) {
   if (!adminReady(config)) return new Response(null, { status: 404, headers: privateHeaders });
   if (!authorized(request, config)) return login();
   const params = new URL(request.url).searchParams;
+  const tab = tabForSection(params.get("tab")) || tabForSection(params.get("section")) || (params.has("chat") ? "messages" : "orders");
   const page = pageNumber(params.get("page"));
   const result = params.get("result");
   const feedback = Object.hasOwn(messages, result) ? {
     id: params.get("section") || "", text: messages[result],
     error: !["saved", "queued", "reply-queued", "telegram-admin-added", "telegram-admin-removed"].includes(result),
   } : undefined;
-  return dashboard(store, config, page, feedback, params);
+  return dashboard(store, config, tab, page, feedback, params);
 }
 
 export async function adminPost(request) {
@@ -270,11 +284,19 @@ export async function adminPost(request) {
   const form = await request.formData().catch(() => null);
   if (!form) return login("Не удалось прочитать форму.", 400);
   const verb = form.get("action");
+  const currentParams = new URL(request.url).searchParams;
+  const currentTab = tabForSection(currentParams.get("tab"));
   if (!loggedIn) {
     const ip = request.headers.get("x-forwarded-for")?.split(",")[0] ?? "unknown";
     if (!store.allow("admin:" + ip, 8, 900_000)) return login("Слишком много попыток. Попробуйте позже.", 429);
     if (verb !== "login" || !equal(form.get("password"), config.adminPassword)) return login("Пароль не подошёл.", 401);
-    return redirect("/admin", { "Set-Cookie": sessionCookie(config) });
+    const target = new URLSearchParams();
+    for (const key of ["page", "chat", "inboxPage", "threadPage"]) {
+      if (currentParams.has(key)) target.set(key, currentParams.get(key));
+    }
+    const targetTab = currentTab || (target.has("chat") ? "messages" : "orders");
+    return redirect(currentTab || target.size ? adminUrl(targetTab, target) : "/admin",
+      { "Set-Cookie": sessionCookie(config) });
   }
   const back = (result, section = "") => {
     const page = pageNumber(form.get("page"));
@@ -287,7 +309,8 @@ export async function adminPost(request) {
     }
     if (section) params.set("section", section.slice(1));
     params.set("result", result);
-    return redirect(`/admin?${params}${section}`);
+    const tab = tabForSection(section.slice(1)) || currentTab || "orders";
+    return redirect(adminUrl(tab, params) + section);
   };
   const id = form.get("id");
   try {
@@ -334,8 +357,12 @@ export async function adminPost(request) {
       return back(add ? "telegram-admin-added" : "telegram-admin-removed", "#telegram-admins");
     }
     if (verb === "payment-stars") {
-      if (!form.get("starKopeks")) return back("invalid", "#stars");
-      store.updateSettings({ starKopeks: Number(form.get("starKopeks")), telegramPayments: form.get("starsEnabled") === "1" });
+      const fixed = form.get("starsAmount");
+      const rate = form.get("starKopeks");
+      if ((fixed === null && rate === null) || (fixed !== null && fixed !== "" && !/^[1-9]\d{0,4}$/.test(fixed))
+          || (rate !== null && !/^\d{1,6}$/.test(rate))) return back("stars-invalid", "#stars");
+      store.updateSettings({ ...(fixed !== null ? { starsAmount: Number(fixed) } : {}),
+        ...(rate !== null ? { starKopeks: Number(rate) } : {}), telegramPayments: form.get("starsEnabled") === "1" });
       return back("saved", "#stars");
     }
     if (verb === "payment-yoomoney" || verb === "payment-yookassa") {
@@ -370,7 +397,8 @@ export async function adminPost(request) {
       "sale-terms": "#terms", settings: "#config", "payment-price": "#billing", "payment-stars": "#stars",
       "telegram-admin-add": "#telegram-admins", "telegram-admin-remove": "#telegram-admins",
       reply: "#reply", note: "#orders", send: "#orders" }[verb];
-    return back(verb === "upload" ? "upload" : verb === "sale-terms" ? "terms-invalid" : "invalid", section);
+    const error = { upload: "upload", "sale-terms": "terms-invalid", "payment-stars": "stars-invalid" }[verb];
+    return back(error || "invalid", section);
   }
   return back("invalid");
 }

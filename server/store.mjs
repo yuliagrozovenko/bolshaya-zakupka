@@ -8,6 +8,7 @@ const day = 86_400_000;
 const tokenPattern = /^[A-Za-z0-9_-]{32}$/;
 const defaults = {
   rubles: 1000,
+  starsAmount: 0,
   starKopeks: 0,
   telegramPayments: true,
   emailMode: "link",
@@ -80,6 +81,17 @@ CREATE TABLE IF NOT EXISTS throttle (
 );
 `;
 
+const historyQueries = {
+  orders: `SELECT o.*, a.campaigns FROM orders o LEFT JOIN order_attribution a ON a.order_id = o.id
+    ORDER BY o.created_at DESC`,
+  payments: "SELECT * FROM payments ORDER BY recorded_at DESC",
+  chats: "SELECT * FROM chats ORDER BY created_at DESC",
+  deliveries: `SELECT id, order_id, channel, destination, kind, mode, state, attempts, error, created_at, sent_at
+    FROM outbox ORDER BY created_at DESC`,
+  files: "SELECT * FROM files ORDER BY created_at DESC",
+  audit: "SELECT * FROM audit ORDER BY id DESC",
+};
+
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const newToken = () => randomBytes(24).toString("base64url");
 /** @typedef {{id:string, provider:string, amount:number, currency:string, status:string, file_id:string,
@@ -89,7 +101,8 @@ export const validEmail = (email) => typeof email === "string" && email.length <
   && /^[\w.!#$%&'*+/=?^_\x60{|}~-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(email);
 export const validTelegramId = (id) => typeof id === "string" && /^[1-9]\d{0,15}$/.test(id);
 export const orderIdValid = (id) => typeof id === "string" && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(id);
-export function starsFor({ rubles, starKopeks }) {
+export function starsFor({ rubles, starKopeks, starsAmount = 0 }) {
+  if (starsAmount > 0) return starsAmount;
   const amount = starKopeks > 0 ? Math.ceil(rubles * 100 / starKopeks) : 0;
   return amount <= 10_000 ? amount : 0;
 }
@@ -108,6 +121,7 @@ export function createStore(directory) {
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const history = (kind, offset = 0, limit = 50) => all(historyQueries[kind] + " LIMIT ? OFFSET ?", limit, offset);
 
   function transaction(work) {
     db.exec("BEGIN IMMEDIATE");
@@ -177,6 +191,7 @@ export function createStore(directory) {
     const saved = {};
     for (const [key, value] of Object.entries(input)) {
       if (key === "rubles" && Number.isSafeInteger(value) && value >= 1 && value <= 100_000) saved[key] = value;
+      else if (key === "starsAmount" && Number.isSafeInteger(value) && value >= 0 && value <= 10_000) saved[key] = value;
       else if (key === "starKopeks" && Number.isSafeInteger(value) && value >= 0 && value <= 100_000) saved[key] = value;
       else if (key === "telegramPayments" && typeof value === "boolean") saved[key] = value;
       else if ((key === "emailMode" || key === "telegramMode") && ["file", "link"].includes(value)) saved[key] = value;
@@ -564,15 +579,7 @@ export function createStore(directory) {
       WHERE a.counter = ? AND (a.yclid <> '' OR a.client_id <> '') AND o.status = 'paid'
         AND o.test = 0 AND o.currency = 'RUB' AND o.paid_at >= ? AND o.paid_at < ?
       ORDER BY o.paid_at, o.id`, counter, start, end),
-    snapshot: (offset = 0) => ({
-      orders: all(`SELECT o.*, a.campaigns FROM orders o LEFT JOIN order_attribution a ON a.order_id = o.id
-        ORDER BY o.created_at DESC LIMIT 50 OFFSET ?`, offset),
-      payments: all("SELECT * FROM payments ORDER BY recorded_at DESC LIMIT 50 OFFSET ?", offset),
-      chats: all("SELECT * FROM chats ORDER BY created_at DESC LIMIT 50 OFFSET ?", offset),
-      deliveries: all(`SELECT id, order_id, channel, destination, kind, mode, state, attempts, error, created_at, sent_at
-        FROM outbox ORDER BY created_at DESC LIMIT 50 OFFSET ?`, offset),
-      files: all("SELECT * FROM files ORDER BY created_at DESC LIMIT 50 OFFSET ?", offset),
-      audit: all("SELECT * FROM audit ORDER BY id DESC LIMIT 50 OFFSET ?", offset),
-    }),
+    history,
+    snapshot: (offset = 0) => Object.fromEntries(Object.keys(historyQueries).map((kind) => [kind, history(kind, offset)])),
   };
 }

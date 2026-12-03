@@ -1,6 +1,6 @@
 # Поиск и реклама книги «Большая закупка»
 
-[Лендинг книги](https://karpenko.blagodaty.ru/) · [Карта сайта](https://karpenko.blagodaty.ru/sitemap.xml) · [Карточка книги 1200 × 630](https://karpenko.blagodaty.ru/media/share-book.jpg) · [Настройки SEO и рекламы](https://karpenko.blagodaty.ru/admin#marketing)
+[Лендинг книги](https://karpenko.blagodaty.ru/) · [Карта сайта](https://karpenko.blagodaty.ru/sitemap.xml) · [Карточка книги 1200 × 630](https://karpenko.blagodaty.ru/media/share-book.jpg) · [Настройки SEO и рекламы](https://karpenko.blagodaty.ru/admin?tab=marketing)
 
 ## Поиск
 

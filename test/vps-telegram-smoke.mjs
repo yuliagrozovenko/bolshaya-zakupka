@@ -11,7 +11,7 @@ const originalHash = createHash("sha256").update(original).digest("hex");
 const miniBuyer = 12012;
 const botBuyer = 12013;
 const observer = 12015;
-const quote = 400;
+const quote = 950;
 
 const request = (path, options) => fetch(web + path, { redirect: "manual", signal: AbortSignal.timeout(6000), ...options });
 const post = (path, body, headers = {}) => request(path, { method: "POST", headers: { Origin: origin, ...headers }, body });
@@ -115,7 +115,7 @@ if (process.argv[2] === "buy") {
   assert.match((await post("/admin", addObserver, admin)).headers.get("location"), /telegram-admin-added#telegram-admins/);
   await updates(message(observer, { text: "/admin" }));
   const summary = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Продажи за последние 24 часа"));
-  assert.equal(summary.reply_markup.inline_keyboard[0][0].url, `${origin}/admin#orders`);
+  assert.equal(summary.reply_markup.inline_keyboard[0][0].url, `${origin}/admin?tab=orders`);
   const supportBuyer = 12014;
   const question = "Как скачать книгу после покупки?";
   const reply = "Откройте «Мои покупки» и нажмите «Скачать книгу».";
@@ -124,7 +124,7 @@ if (process.argv[2] === "buy") {
   await call("sendMessage", (params) => String(params.chat_id) === String(supportBuyer) && params.text.includes("Ответ придёт"));
   const notice = await call("sendMessage", (params) => String(params.chat_id) === String(observer) && params.text.startsWith("Новое сообщение"));
   assert(!notice.text.includes(question));
-  assert.equal(notice.reply_markup.inline_keyboard[0][0].url, `${origin}/admin#messages`);
+  assert.equal(notice.reply_markup.inline_keyboard[0][0].url, `${origin}/admin?tab=messages`);
   const supportPath = `/admin?chat=${supportBuyer}`;
   const thread = await (await request(supportPath, { headers: admin })).text();
   assert(thread.includes(question));
@@ -144,6 +144,17 @@ if (process.argv[2] === "buy") {
   assert.equal((await mini(miniBuyer, "buy", { accepted: true, expectedStars: quote })).status, 400);
   assert.match((await setStars(true)).headers.get("location"), /result=saved/);
   assert.equal((await (await mini(miniBuyer, "list")).json()).ready, true);
+  assert.equal((await (await mini(miniBuyer, "list")).json()).stars, 400);
+  const setExactStars = (starsAmount) => post("/admin?tab=stars", new URLSearchParams({
+    action: "payment-stars", starsEnabled: "1", starsAmount,
+  }), admin);
+  assert.match((await setExactStars("950.3")).headers.get("location"), /result=stars-invalid.*tab=stars|tab=stars.*result=stars-invalid/);
+  const fixed = await setExactStars(String(quote));
+  assert.match(fixed.headers.get("location"), /tab=stars.*result=saved/);
+  const exactQuote = await (await mini(miniBuyer, "list")).json();
+  assert.equal(exactQuote.stars, quote);
+  assert.equal(exactQuote.rubles, 1000);
+  assert.match(await (await request("/admin?tab=stars", { headers: admin })).text(), /value="950"/);
   await uploadPdf(original, admin);
   const settings = await post("/admin", new URLSearchParams({
     action: "settings", rubles: "1000", starKopeks: "250", emailMode: "link", telegramMode: "file",

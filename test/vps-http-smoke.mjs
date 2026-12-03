@@ -28,6 +28,13 @@ assert.equal(login.status, 303);
 const adminKey = usernameCookie(login, "zakupka_admin");
 assert(adminKey);
 const adminCookie = `zakupka_admin=${adminKey}`;
+const viewAdmin = async (tab) => (await fetchPage(`/admin?tab=${tab}`, { headers: { Cookie: adminCookie } })).text();
+const adminSections = (markup) => Array.from(markup.matchAll(/<section class="admin-page[^"]*" id="([^"]+)"/g), (match) => match[1]);
+for (const tab of ["orders", "payments", "messages", "delivery", "audit", "billing", "yoomoney", "yookassa", "stars",
+  "book-file", "terms", "config", "email", "telegram-admins", "proxy", "marketing"]) {
+  assert.deepEqual(adminSections(await viewAdmin(tab)), [tab]);
+}
+assert.deepEqual(adminSections(await viewAdmin("unknown")), ["orders"]);
 assert.equal((await fetchPage("/terms")).status, 404);
 assert.equal((await fetchPage("/admin/terms")).headers.get("location"), "/admin");
 const draft = await fetchPage("/admin/terms", { headers: { Cookie: adminCookie } });
@@ -118,7 +125,7 @@ const saveMoney = (values) => post("/admin", new URLSearchParams(values), adminC
 assert.match((await saveMoney({ ...paymentForm, moneySecret: "" })).headers.get("location"), /money-required/);
 assert.match((await saveMoney(paymentForm)).headers.get("location"), /result=saved/);
 assert.match((await saveMoney(paymentForm)).headers.get("location"), /payment-conflict/);
-const billing = await (await fetchPage("/admin", { headers: { Cookie: adminCookie } })).text();
+const billing = await viewAdmin("yoomoney");
 assert(!billing.includes(paymentForm.moneySecret) && !billing.includes("fixture-wallet-hmac"));
 const revision = billing.match(/name="revision" value="(\d+)"/)?.[1];
 assert(revision);
@@ -128,7 +135,7 @@ assert.match(await (await fetchPage(newCheckoutPath)).text(), /name="receiver" v
 assert.match((await saveMoney({ action: paymentForm.action, revision, wallet: paymentForm.wallet })).headers.get("location"), /result=saved/);
 assert.match(await (await fetchPage(newCheckoutPath)).text(), /name="receiver" value="410011234567891"/);
 assert.equal(await (await fetchPage(checkoutPath)).text(), checkoutHtml);
-const disabledPage = await (await fetchPage("/admin", { headers: { Cookie: adminCookie } })).text();
+const disabledPage = await viewAdmin("yoomoney");
 const disabledRevision = disabledPage.match(/name="revision" value="(\d+)"/)?.[1];
 assert.match((await saveMoney({ ...paymentForm, revision: disabledRevision, moneySecret: "" })).headers.get("location"), /result=saved/);
 assert.equal((await fetchPage("/api/checkout")).headers.get("location"), "/order");
@@ -167,7 +174,7 @@ const claim = await post("/api/claim", new URLSearchParams({ order: buyerKey }))
 assert.match(claim.headers.get("location") || "", /^https:\/\/t\.me\/DemoZakupkaBot\?start=claim_\w+/);
 const manual = await post("/admin", new URLSearchParams({ action: "send", id: label.slice(3), channel: "email", mode: "file" }), adminCookie);
 assert.match(manual.headers.get("location") || "", /result=queued/);
-assert((await (await fetchPage("/admin", { headers: { Cookie: adminCookie } })).text()).includes(id));
+assert((await viewAdmin("payments")).includes(id));
 
 assert.match(await (await fetchPage("/mini")).text(), /telegram-web-app\.js/);
 const userId = 925;
@@ -193,7 +200,7 @@ const mailSetup = await post("/admin", new URLSearchParams({
   emailSubject: "Ваша покупка", emailBody: "Вот ссылка на книгу.\r\n{link}",
 }), adminCookie);
 assert.match(mailSetup.headers.get("location") || "", /result=saved#email/);
-const mailAdmin = await (await fetchPage("/admin", { headers: { Cookie: adminCookie } })).text();
+const mailAdmin = await viewAdmin("email");
 assert.match(mailAdmin, /Ваша покупка/);
 assert(!mailAdmin.includes(smtpPassword));
 assert.match(await (await fetchPage("/")).text(), /Email для доставки книги \(по желанию\)/);

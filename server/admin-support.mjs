@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { esc } from "./http.mjs";
 import { validTelegramId } from "./store.mjs";
+import { adminUrl } from "../public/admin-routes.js";
 
 export function supportUrl(chat, page = 1, inboxPage = 1, threadPage = 1) {
   const query = new URLSearchParams();
@@ -8,13 +9,11 @@ export function supportUrl(chat, page = 1, inboxPage = 1, threadPage = 1) {
   if (page > 1) query.set("page", String(page));
   if (inboxPage > 1) query.set("inboxPage", String(inboxPage));
   if (threadPage > 1) query.set("threadPage", String(threadPage));
-  return `/admin${query.size ? "?" + query : ""}#messages`;
+  return adminUrl("messages", query);
 }
 
-export function renderTelegramAdmins(admins, feedback) {
-  return `<section id="telegram-admins" aria-labelledby="telegram-admins-heading">
-    <h2 id="telegram-admins-heading">Администраторы в Telegram</h2>
-    ${feedback}
+export function renderTelegramAdmins(admins) {
+  return `
     <p>Получают уведомления об оплатах, возвратах и новых сообщениях в поддержку. Команда <code>/admin</code> показывает продажи за последние 24 часа.</p>
     <form method="post" class="admin-inline">
       <input type="hidden" name="action" value="telegram-admin-add">
@@ -27,8 +26,7 @@ export function renderTelegramAdmins(admins, feedback) {
         <input type="hidden" name="action" value="telegram-admin-remove">
         <input type="hidden" name="telegramId" value="${esc(id)}">
         <button class="secondary" aria-label="Удалить администратора Telegram ${esc(id)}">Удалить</button>
-      </form></li>`).join("")}</ul>` : '<p class="admin-empty">Администраторы ещё не добавлены</p>'}
-  </section>`;
+      </form></li>`).join("")}</ul>` : '<p class="admin-empty">Администраторы ещё не добавлены</p>'}`;
 }
 
 export function renderSupport(store, config, context) {
@@ -38,8 +36,7 @@ export function renderSupport(store, config, context) {
   const messages = chat ? store.supportThread(chat, threadPage) : [];
   const url = (id, inbox = inboxPage, thread = 1) => esc(supportUrl(id, page, inbox, thread));
   const states = { queued: "В очереди", running: "Отправляется", failed: "Не отправлено" };
-  return `<section id="messages" aria-labelledby="messages-heading">
-    <h2 id="messages-heading">Поддержка в Telegram</h2>${feedback("messages")}
+  return `
     <div class="admin-inbox">
       <nav class="admin-inbox-list" aria-label="Чаты покупателей">
         ${contacts.length ? `<ul>${contacts.slice(0, 10).map((item) => `<li><a href="${url(item.telegram_id)}"
@@ -71,6 +68,5 @@ export function renderSupport(store, config, context) {
             <button>Отправить в Telegram</button>
           </form>` : '<p class="field-hint">Подключите бота, чтобы отвечать покупателям</p>'}
         </div></div>` : ""}
-    </div>
-  </section>`;
+    </div>`;
 }

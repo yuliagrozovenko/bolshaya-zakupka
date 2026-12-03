@@ -26,13 +26,13 @@
 | :---: | :---: |
 | <img src="docs/images/storefront-mobile.webp" alt="Мобильная форма заказа с выбором оплаты через ЮMoney" width="300"> | <img src="docs/images/mini-app.webp" alt="Telegram Mini App с ценой в Stars, историей и кнопкой скачивания" width="300"> |
 
-**Панель продавца** показывает статус, способ оплаты и сумму рядом с каждым заказом. [Мобильный экран и инструкция продавца](docs/admin.md)
+**Панель продавца** открывает по одному разделу за раз. На вкладке заказов видны статус, способ оплаты и сумма. [Мобильный экран и инструкция продавца](docs/admin.md)
 
 ![Панель продавца со списком тестовых заказов и боковой навигацией](docs/images/admin.webp)
 
 | Настройки оплаты | Поддержка в Telegram |
 | :---: | :---: |
-| <img src="docs/images/admin-payments.png" alt="Мобильная форма настройки ЮMoney" width="300"> | <img src="docs/images/admin-telegram-support.png" alt="Мобильная переписка с покупателем" width="300"> |
+| <img src="docs/images/admin-payments.png" alt="Вкладка Telegram Stars и поле цены книги" width="300"> | <img src="docs/images/admin-telegram-support.png" alt="Мобильная переписка с покупателем" width="300"> |
 
 ## Быстрый запуск
 

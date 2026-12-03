@@ -4,6 +4,7 @@ import { pdfPath } from "./files.mjs";
 import { syncKassa } from "./payments.mjs";
 import { welcomeImage } from "./bot-brand.mjs";
 import { bookEmail, mailOptions } from "./mail.mjs";
+import { adminUrl, tabForSection } from "../public/admin-routes.js";
 
 const day = 86_400_000;
 
@@ -44,7 +45,7 @@ export function deliveryWorker({ store, config, telegram, smtp }) {
         if (!telegram) throw new Error("Telegram пока не настроен");
         const { text, page } = JSON.parse(job.body);
         const reply_markup = config.origin.startsWith("https:")
-          ? { inline_keyboard: [[{ text: "Открыть панель продавца", url: config.origin + "/admin" + page }]] }
+          ? { inline_keyboard: [[{ text: "Открыть панель продавца", url: config.origin + adminUrl(tabForSection(page?.slice(1)) || "orders") }]] }
           : undefined;
         await telegram.call("sendMessage", { text, chat_id: job.destination, reply_markup });
       } else if (job.kind === "support") {

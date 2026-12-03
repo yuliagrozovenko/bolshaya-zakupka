@@ -61,7 +61,7 @@ export function termsPage(config, settings, preview = false) {
   const contactLink = contact ? `<a href="${esc(contact.href)}">${esc(contact.text)}</a>` : "указывается продавцом";
   return html(`<main class="panel terms">
     <header>
-      <a class="caption" href="${preview ? "/admin#terms" : "/"}">Большая закупка</a>
+      <a class="caption" href="${preview ? "/admin?tab=terms" : "/"}">Большая закупка</a>
       <h1>Условия покупки книги</h1>
       <p class="terms-subtitle">${preview ? "Предпросмотр для продавца" : "Публичная оферта"}</p>
       ${updated ? `<p class="caption">Редакция от ${esc(updated)}</p>` : ""}
@@ -106,6 +106,6 @@ export function termsPage(config, settings, preview = false) {
       ${config.telegramUsername ? "<p>Для обращения в боте магазина используйте команду <code>/support</code>.</p>" : ""}
       ${settings.marketing?.policyUrl ? `<p><a href="${esc(settings.marketing.policyUrl)}">Политика конфиденциальности</a></p>` : ""}
     </section>
-    <a class="button secondary" href="${preview ? "/admin#terms" : "/#buy"}">${preview ? "Вернуться к настройкам" : "Вернуться к книге"}</a>
+    <a class="button secondary" href="${preview ? "/admin?tab=terms" : "/#buy"}">${preview ? "Вернуться к настройкам" : "Вернуться к книге"}</a>
   </main>`);
 }
